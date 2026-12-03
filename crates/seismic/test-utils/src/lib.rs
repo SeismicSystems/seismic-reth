@@ -12,48 +12,49 @@
 use alloy_consensus::SignableTransaction;
 use alloy_dyn_abi::TypedData;
 use alloy_eips::eip2718::Encodable2718;
-use alloy_network::{EthereumWallet, TransactionBuilder};
-use alloy_primitives::{aliases::U96, hex_literal, Address, Bytes, Signature, TxKind, B256, U256};
+use alloy_network::TransactionBuilder;
+use alloy_primitives::{aliases::U96, hex_literal, Address, Bytes, TxKind, B256, U256};
 use alloy_rpc_types::{TransactionInput, TransactionRequest};
-use alloy_signer_local::PrivateKeySigner;
 use core::str::FromStr;
-use enr::EnrKey;
-use k256::ecdsa::SigningKey;
 use reth_seismic_primitives::SeismicTransactionSigned;
-use seismic_crypto::well_known_tx_io_keypair;
-
-use secp256k1::{PublicKey, SecretKey};
 use seismic_alloy_consensus::{
-    InputDecryptionElements, SeismicTxEnvelope, SeismicTypedTransaction, TxLegacyFields, TxSeismic,
-    TxSeismicElements, TxSeismicMetadata, TypedDataRequest,
+    address_from_public_key, InputDecryptionElements, PqSignature, SeismicTxEnvelope,
+    SeismicTypedTransaction, TxLegacyFields, TxSeismic, TxSeismicElements, TxSeismicMetadata,
+    TypedDataRequest,
 };
+use seismic_alloy_network::wallet::{PqSigner, SeismicWallet};
 use seismic_alloy_rpc_types::SeismicTransactionRequest;
+use seismic_crypto::pq::{
+    Kem, SharedSecret, SignatureScheme, TxIoKeypair, TxKem, TxSignatureScheme, TxSigningKey,
+};
+
+/// Seed of the client's signing key
+pub const SIGNING_KEY_SEED: [u8; 32] =
+    hex_literal::hex!("ac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80");
 
 /// Get the network public key
-pub fn get_network_public_key() -> PublicKey {
-    well_known_tx_io_keypair().public_key()
+pub fn get_network_public_key() -> Vec<u8> {
+    TxIoKeypair::well_known().public_key().to_vec()
 }
 
-/// Get the client's sk for tx io
-pub fn get_client_io_sk() -> SecretKey {
-    let private_key_bytes =
+/// The client's encapsulation to the network public key: the ciphertext that goes in the
+/// transaction and the secret that encrypts its calldata. The same pair on every call.
+pub fn get_client_encapsulation() -> (Bytes, SharedSecret) {
+    let randomness =
         hex_literal::hex!("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f");
-    SecretKey::from_slice(&private_key_bytes).expect("Invalid private key")
+    let (encapsulated_key, shared_secret) =
+        TxKem::encapsulate_derand(&get_network_public_key(), randomness).unwrap();
+    (encapsulated_key.into(), shared_secret)
 }
 
 /// Get the client's signing private key
-pub fn get_signing_private_key() -> SigningKey {
-    let private_key_bytes =
-        hex_literal::hex!("ac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80");
-
-    SigningKey::from_bytes(&private_key_bytes.into()).expect("Invalid private key")
+pub fn get_signing_private_key() -> TxSigningKey {
+    TxSignatureScheme::signing_key_from_seed(&SIGNING_KEY_SEED)
 }
 
-/// Get a wrong private secp256k1 key
-pub fn get_wrong_private_key() -> SecretKey {
-    let private_key_bytes =
-        hex_literal::hex!("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1e");
-    SecretKey::from_slice(&private_key_bytes).expect("Invalid private key")
+/// The address of [`get_signing_private_key`]
+pub fn get_signing_address() -> Address {
+    address_from_public_key(&TxSignatureScheme::public_key(&get_signing_private_key()))
 }
 
 /// Get the encryption nonce
@@ -64,7 +65,7 @@ pub const fn get_encryption_nonce() -> U96 {
 /// Get the seismic elements
 pub fn get_seismic_elements(recent_block_hash: B256) -> TxSeismicElements {
     TxSeismicElements {
-        encryption_pubkey: get_client_io_sk().public(),
+        encapsulated_key: get_client_encapsulation().0,
         encryption_nonce: get_encryption_nonce(),
         message_version: 0,
         recent_block_hash,
@@ -73,22 +74,20 @@ pub fn get_seismic_elements(recent_block_hash: B256) -> TxSeismicElements {
     }
 }
 
-/// Encrypt plaintext using network public key and client private key
+/// Encrypt plaintext using the client's shared secret
 pub fn client_encrypt(
     metadata: &TxSeismicMetadata,
     plaintext: &Bytes,
 ) -> Result<Bytes, anyhow::Error> {
-    metadata.client_encrypt(plaintext, &get_network_public_key(), &get_client_io_sk())
+    metadata.client_encrypt(plaintext, &get_client_encapsulation().1)
 }
 
-/// Decrypt ciphertext using network public key and client private key
+/// Decrypt ciphertext using the client's shared secret
 pub fn client_decrypt(
     metadata: TxSeismicMetadata,
     ciphertext: &Bytes,
 ) -> Result<Bytes, anyhow::Error> {
-    let plaintext =
-        metadata.client_decrypt(ciphertext, &get_network_public_key(), &get_client_io_sk())?;
-    Ok(plaintext)
+    metadata.client_decrypt(ciphertext, &get_client_encapsulation().1)
 }
 
 /// Get the plaintext for a seismic transaction
@@ -97,11 +96,9 @@ pub fn get_plaintext() -> Bytes {
         .unwrap()
 }
 
-/// Encrypt plaintext using network public key and client private key
+/// Encrypt the test plaintext using the client's shared secret
 pub fn get_ciphertext(metadata: &TxSeismicMetadata) -> Bytes {
-    metadata
-        .client_encrypt(&get_plaintext(), &get_network_public_key(), &get_client_io_sk())
-        .unwrap()
+    client_encrypt(metadata, &get_plaintext()).unwrap()
 }
 
 /// Get a seismic transaction
@@ -126,48 +123,25 @@ pub fn get_seismic_tx(sender: Address, recent_block_hash: B256) -> TxSeismic {
 }
 
 /// Sign a seismic transaction
-pub fn sign_seismic_tx(tx: &TxSeismic, signing_sk: &SigningKey) -> Signature {
-    let _signature = signing_sk
-        .clone()
-        .sign_prehash_recoverable(tx.signature_hash().as_slice())
-        .expect("Failed to sign");
-
-    let recoverid = _signature.1;
-    let _signature = _signature.0;
-
-    let signature = Signature::new(
-        U256::from_be_slice(_signature.r().to_bytes().as_ref()),
-        U256::from_be_slice(_signature.s().to_bytes().as_ref()),
-        recoverid.is_y_odd(),
-    );
-
-    signature
+pub fn sign_seismic_tx(tx: &TxSeismic, signing_sk: &TxSigningKey) -> PqSignature {
+    PqSignature::sign(signing_sk, &tx.signature_hash())
 }
 
-/// signes a [`SeismicTypedTransaction`] using the provided [`SigningKey`]
+/// signes a [`SeismicTypedTransaction`] using the provided signing key
 pub fn sign_seismic_typed_tx(
     typed_data: &SeismicTypedTransaction,
-    signing_sk: &SigningKey,
-) -> Signature {
-    let sig_hash = typed_data.signature_hash();
-    let sig = signing_sk.sign_prehash_recoverable(sig_hash.as_slice()).unwrap();
-    let recoverid = sig.1;
-
-    let signature = Signature::new(
-        U256::from_be_slice(sig.0.r().to_bytes().as_ref()),
-        U256::from_be_slice(sig.0.s().to_bytes().as_ref()),
-        recoverid.is_y_odd(),
-    );
-    signature
+    signing_sk: &TxSigningKey,
+) -> PqSignature {
+    PqSignature::sign(signing_sk, &typed_data.signature_hash())
 }
 
 /// Get a signed seismic transaction
 pub fn get_signed_seismic_tx(recent_block_hash: B256) -> SeismicTransactionSigned {
     let signing_sk = get_signing_private_key();
-    let sender = Address::from_public_key(signing_sk.verifying_key());
+    let sender = get_signing_address();
     let tx = get_seismic_tx(sender, recent_block_hash);
     let signature = sign_seismic_tx(&tx, &signing_sk);
-    SignableTransaction::into_signed(tx, signature).into()
+    tx.into_signed(signature).into()
 }
 
 /// Get the encoding of a signed seismic transaction
@@ -180,7 +154,7 @@ pub fn get_signed_seismic_tx_encoding(recent_block_hash: B256) -> Vec<u8> {
 }
 
 fn get_plaintext_tx_request(
-    sk_wallet: &PrivateKeySigner,
+    sk_wallet: &PqSigner,
     nonce: u64,
     to: TxKind,
     chain_id: u64,
@@ -245,7 +219,7 @@ pub fn get_signed_read_seismic_metadata(
 
 #[allow(clippy::too_many_arguments)]
 async fn get_unsigned_seismic_tx_request_with_options(
-    sk_wallet: &PrivateKeySigner,
+    sk_wallet: &PqSigner,
     nonce: u64,
     to: TxKind,
     chain_id: u64,
@@ -258,9 +232,7 @@ async fn get_unsigned_seismic_tx_request_with_options(
     let mut metadata = get_metadata(&plaintext_req, recent_block_hash);
     metadata.seismic_elements.signed_read = signed_read;
     metadata.seismic_elements.message_version = message_version;
-    let ciphertext = metadata
-        .client_encrypt(&plaintext, &get_network_public_key(), &get_client_io_sk())
-        .unwrap();
+    let ciphertext = client_encrypt(&metadata, &plaintext).unwrap();
     plaintext_req.input = TransactionInput { input: Some(ciphertext), data: None };
     SeismicTransactionRequest {
         inner: plaintext_req,
@@ -271,7 +243,7 @@ async fn get_unsigned_seismic_tx_request_with_options(
 
 /// Get an unsigned seismic transaction request
 pub async fn get_unsigned_seismic_tx_request(
-    sk_wallet: &PrivateKeySigner,
+    sk_wallet: &PqSigner,
     nonce: u64,
     to: TxKind,
     chain_id: u64,
@@ -293,7 +265,7 @@ pub async fn get_unsigned_seismic_tx_request(
 
 /// Get an unsigned call-only seismic transaction request.
 pub async fn get_unsigned_seismic_call_request(
-    sk_wallet: &PrivateKeySigner,
+    sk_wallet: &PqSigner,
     nonce: u64,
     to: TxKind,
     chain_id: u64,
@@ -313,9 +285,9 @@ pub async fn get_unsigned_seismic_call_request(
     .await
 }
 
-/// Get an unsigned seismic transaction request
-pub async fn get_unsigned_legacy_tx_request(
-    sk_wallet: &PrivateKeySigner,
+/// Get an unsigned EIP-2930 transaction request: a plaintext transaction with a gas price
+pub async fn get_unsigned_eip2930_tx_request(
+    sk_wallet: &PqSigner,
     nonce: u64,
     to: TxKind,
     chain_id: u64,
@@ -323,12 +295,13 @@ pub async fn get_unsigned_legacy_tx_request(
 ) -> SeismicTransactionRequest {
     let mut plaintext_req = get_plaintext_tx_request(sk_wallet, nonce, to, chain_id, &plaintext);
     plaintext_req.transaction_type = None;
+    plaintext_req.access_list = Some(Default::default());
     plaintext_req.into()
 }
 
 /// Signs an arbitrary [`TransactionRequest`] using the provided wallet
-pub async fn sign_tx(wallet: PrivateKeySigner, tx: SeismicTransactionRequest) -> SeismicTxEnvelope {
-    let signer = EthereumWallet::from(wallet);
+pub async fn sign_tx(wallet: PqSigner, tx: SeismicTransactionRequest) -> SeismicTxEnvelope {
+    let signer = SeismicWallet::<seismic_alloy_network::Seismic>::from(wallet);
     <SeismicTransactionRequest as TransactionBuilder<seismic_alloy_network::Seismic>>::build(
         tx, &signer,
     )
@@ -338,7 +311,7 @@ pub async fn sign_tx(wallet: PrivateKeySigner, tx: SeismicTransactionRequest) ->
 
 /// Create a seismic transaction
 pub async fn get_signed_seismic_tx_bytes(
-    sk_wallet: &PrivateKeySigner,
+    sk_wallet: &PqSigner,
     nonce: u64,
     to: TxKind,
     chain_id: u64,
@@ -360,7 +333,7 @@ pub async fn get_signed_seismic_tx_bytes(
 
 /// Create a signed call-only seismic transaction.
 pub async fn get_signed_seismic_call_bytes(
-    sk_wallet: &PrivateKeySigner,
+    sk_wallet: &PqSigner,
     nonce: u64,
     to: TxKind,
     chain_id: u64,
@@ -383,7 +356,7 @@ pub async fn get_signed_seismic_call_bytes(
 /// Get an unsigned seismic transaction typed data
 #[allow(clippy::panic)] // Test util function - panic on failure is acceptable
 pub async fn get_unsigned_seismic_tx_typed_data(
-    sk_wallet: &PrivateKeySigner,
+    sk_wallet: &PqSigner,
     nonce: u64,
     to: TxKind,
     chain_id: u64,
@@ -411,7 +384,7 @@ pub async fn get_unsigned_seismic_tx_typed_data(
 /// Create a seismic transaction with typed data
 #[allow(clippy::panic)] // Test util function - panic on failure is acceptable
 pub async fn get_signed_seismic_tx_typed_data(
-    sk_wallet: &PrivateKeySigner,
+    sk_wallet: &PqSigner,
     nonce: u64,
     to: TxKind,
     chain_id: u64,
@@ -440,7 +413,7 @@ pub async fn get_signed_seismic_tx_typed_data(
 /// Create a signed call-only seismic transaction with typed data.
 #[allow(clippy::panic)] // Test util function - panic on failure is acceptable
 pub async fn get_signed_seismic_call_typed_data(
-    sk_wallet: &PrivateKeySigner,
+    sk_wallet: &PqSigner,
     nonce: u64,
     to: TxKind,
     chain_id: u64,

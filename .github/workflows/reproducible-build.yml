@@ -14,7 +14,7 @@ jobs:
       - uses: rui314/setup-mold@v1
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: "1.88"
+          toolchain: "1.95"
           target: x86_64-unknown-linux-gnu
       - name: Install cross main
         run: |

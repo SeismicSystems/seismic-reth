@@ -82,7 +82,7 @@ pub const SEISMIC_TESTNET_GENESIS_HASH: B256 =
 /// `seismic-reth genesis-hash --chain crates/seismic/chainspec/res/genesis/dev.json`
 /// The `genesis_header_hash` test recomputes it and fails on drift.
 pub const SEISMIC_DEV_GENESIS_HASH: B256 =
-    b256!("0x48249c2c20530eee033a05145992a3426c9024fa5e683ea021d1aecb067ed290");
+    b256!("0x565373183e647066664734b758ebd197d80e3d9500979f4319e4227e3e4e0e51");
 
 /// Seismic devnet specification
 ///
@@ -261,7 +261,7 @@ mod tests {
             !SEISMIC_DEV.genesis.alloc.contains_key(&legacy_token),
             "dev must not preseed a nonzero public balance at the obsolete token address"
         );
-        let holder = address!("976ea74026e726554db657fa54763abd0c3a0aa9");
+        let holder = address!("477ab7ff4f9935af0efb95ed25ddb0fdc8227d2d");
         assert!(
             SEISMIC_DEV.genesis.alloc.get(&holder).unwrap().balance.is_zero(),
             "the token-only holder must be funded with tokens through execution"

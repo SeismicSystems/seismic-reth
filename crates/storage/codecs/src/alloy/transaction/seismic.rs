@@ -9,17 +9,17 @@ use crate::{
 };
 use alloy_consensus::{
     transaction::{TxEip1559, TxEip2930, TxEip7702, TxLegacy},
-    Signed, TxEip4844,
+    TxEip4844,
 };
 use alloy_eips::{
     eip2718::{EIP4844_TX_TYPE_ID, EIP7702_TX_TYPE_ID},
     eip7702::SignedAuthorization,
 };
-use alloy_primitives::{aliases::U96, Bytes, ChainId, Signature, TxKind, U256};
+use alloy_primitives::{aliases::U96, Bytes, ChainId, TxKind, U256};
 use bytes::{Buf, BufMut, BytesMut};
 use seismic_alloy_consensus::{
-    transaction::TxSeismicElements, GasPayment, SeismicTxEnvelope, SeismicTxType,
-    SeismicTypedTransaction, TxSeismic as AlloyTxSeismic, SEISMIC_TX_TYPE_ID,
+    transaction::TxSeismicElements, GasPayment, PqSignature, PqSigned, SeismicTxEnvelope,
+    SeismicTxType, SeismicTypedTransaction, TxSeismic as AlloyTxSeismic, SEISMIC_TX_TYPE_ID,
 };
 
 use super::ethereum::{CompactEnvelope, Envelope, FromTxCompact, ToTxCompact};
@@ -90,6 +90,38 @@ impl Compact for GasPayment {
     }
 }
 
+/// Writes `bytes` behind a 4-byte big-endian length.
+fn put_length_prefixed(buf: &mut impl bytes::BufMut, bytes: &[u8]) -> usize {
+    buf.put_u32(bytes.len() as u32);
+    buf.put_slice(bytes);
+    4 + bytes.len()
+}
+
+/// Reads what [`put_length_prefixed`] wrote.
+fn get_length_prefixed(buf: &mut &[u8]) -> Bytes {
+    let len = buf.get_u32() as usize;
+    buf.copy_to_bytes(len).into()
+}
+
+/// The public key and the signature, each behind its length. The `Compact` flag bit that an ECDSA
+/// signature uses for its parity is unused.
+impl Compact for PqSignature {
+    fn to_compact<B>(&self, buf: &mut B) -> usize
+    where
+        B: bytes::BufMut + AsMut<[u8]>,
+    {
+        put_length_prefixed(buf, self.public_key());
+        put_length_prefixed(buf, self.signature());
+        0
+    }
+
+    fn from_compact(mut buf: &[u8], _len: usize) -> (Self, &[u8]) {
+        let public_key = get_length_prefixed(&mut buf);
+        let signature = get_length_prefixed(&mut buf);
+        (Self::new(public_key, signature), buf)
+    }
+}
+
 impl Compact for TxSeismicElements {
     fn to_compact<B>(&self, buf: &mut B) -> usize
     where
@@ -97,8 +129,8 @@ impl Compact for TxSeismicElements {
     {
         let mut len = 0;
 
-        // 1. encryption_pubkey (fixed size: 33 bytes)
-        len += self.encryption_pubkey.serialize().to_compact(buf);
+        // 1. encapsulated_key (variable size: store length + data)
+        len += put_length_prefixed(buf, &self.encapsulated_key);
 
         // 2. encryption_nonce (variable size: store length + data)
         let mut cache = BytesMut::new();
@@ -129,7 +161,7 @@ impl Compact for TxSeismicElements {
     }
 
     // `_len` is intentionally unused: the encoding is self-describing — every variable-size field
-    // (`encryption_nonce`, `expires_at_block`) carries its own 1-byte length prefix from
+    // (`encapsulated_key`, `encryption_nonce`, `expires_at_block`) carries its own length prefix from
     // `to_compact` and the rest are fixed-size, so the total byte length is never needed. This
     // mirrors reth's `Compact` convention, where the `len`/identifier arg is not always a byte
     // length (e.g. `Signature` repurposes it as a y-parity flag; see
@@ -137,11 +169,8 @@ impl Compact for TxSeismicElements {
     #[allow(clippy::indexing_slicing, clippy::unwrap_used)]
     fn from_compact(mut buf: &[u8], _len: usize) -> (Self, &[u8]) {
         // Codec format is fixed by to_compact; malformed data indicates corruption and should panic
-        // 1. encryption_pubkey (fixed size: 33 bytes)
-        let encryption_pubkey_compressed_bytes = &buf[..secp256k1::constants::PUBLIC_KEY_SIZE];
-        let encryption_pubkey =
-            secp256k1::PublicKey::from_slice(encryption_pubkey_compressed_bytes).unwrap();
-        buf.advance(secp256k1::constants::PUBLIC_KEY_SIZE);
+        // 1. encapsulated_key (variable size: read length then data)
+        let encapsulated_key = get_length_prefixed(&mut buf);
 
         // 2. encryption_nonce (variable size: read length then data)
         let (nonce_len, buf) = (buf[0], &buf[1..]);
@@ -162,7 +191,7 @@ impl Compact for TxSeismicElements {
 
         (
             Self {
-                encryption_pubkey,
+                encapsulated_key,
                 encryption_nonce,
                 message_version,
                 recent_block_hash,
@@ -187,7 +216,7 @@ impl Compact for AlloyTxSeismic {
             gas_payment: self.gas_payment,
             to: self.to,
             value: self.value,
-            seismic_elements: self.seismic_elements,
+            seismic_elements: self.seismic_elements.clone(),
             input: self.input.clone(),
             authorization_list: self.authorization_list.clone(),
         };
@@ -325,37 +354,42 @@ impl ToTxCompact for SeismicTxEnvelope {
 
 impl FromTxCompact for SeismicTxEnvelope {
     type TxType = SeismicTxType;
+    type Signature = PqSignature;
 
-    fn from_tx_compact(buf: &[u8], tx_type: SeismicTxType, signature: Signature) -> (Self, &[u8]) {
+    fn from_tx_compact(
+        buf: &[u8],
+        tx_type: SeismicTxType,
+        signature: PqSignature,
+    ) -> (Self, &[u8]) {
         match tx_type {
             SeismicTxType::Legacy => {
                 let (tx, buf) = TxLegacy::from_compact(buf, buf.len());
-                let tx = Signed::new_unhashed(tx, signature);
+                let tx = PqSigned::new_unhashed(tx, signature);
                 (Self::Legacy(tx), buf)
             }
             SeismicTxType::Eip2930 => {
                 let (tx, buf) = TxEip2930::from_compact(buf, buf.len());
-                let tx = Signed::new_unhashed(tx, signature);
+                let tx = PqSigned::new_unhashed(tx, signature);
                 (Self::Eip2930(tx), buf)
             }
             SeismicTxType::Eip1559 => {
                 let (tx, buf) = TxEip1559::from_compact(buf, buf.len());
-                let tx = Signed::new_unhashed(tx, signature);
+                let tx = PqSigned::new_unhashed(tx, signature);
                 (Self::Eip1559(tx), buf)
             }
             SeismicTxType::Eip4844 => {
                 let (tx, buf) = TxEip4844::from_compact(buf, buf.len());
-                let tx = Signed::new_unhashed(tx, signature);
+                let tx = PqSigned::new_unhashed(tx, signature);
                 (Self::Eip4844(tx), buf)
             }
             SeismicTxType::Eip7702 => {
                 let (tx, buf) = TxEip7702::from_compact(buf, buf.len());
-                let tx = Signed::new_unhashed(tx, signature);
+                let tx = PqSigned::new_unhashed(tx, signature);
                 (Self::Eip7702(tx), buf)
             }
             SeismicTxType::Seismic => {
                 let (tx, buf) = AlloyTxSeismic::from_compact(buf, buf.len());
-                let tx = Signed::new_unhashed(tx, signature);
+                let tx = PqSigned::new_unhashed(tx, signature);
                 (Self::Seismic(tx), buf)
             }
         }
@@ -363,7 +397,7 @@ impl FromTxCompact for SeismicTxEnvelope {
 }
 
 impl Envelope for SeismicTxEnvelope {
-    fn signature(&self) -> &Signature {
+    fn signature(&self) -> &PqSignature {
         match self {
             Self::Legacy(tx) => tx.signature(),
             Self::Eip2930(tx) => tx.signature(),
@@ -423,7 +457,6 @@ mod tests {
     use super::*;
     use alloy_primitives::{hex, Bytes, TxKind};
     use bytes::BytesMut;
-    use secp256k1::PublicKey;
 
     #[test]
     fn test_seismic_tx_compact_roundtrip() {
@@ -441,13 +474,11 @@ mod tests {
             )
             .unwrap(),
             seismic_elements: TxSeismicElements {
-                encryption_pubkey: PublicKey::from_slice(
-                    &hex::decode(
-                        "02d211b6b0a191b9469bb3674e9c609f453d3801c3e3fd7e0bb00c6cc1e1d941df",
-                    )
-                    .unwrap(),
+                encapsulated_key: hex::decode(
+                    "02d211b6b0a191b9469bb3674e9c609f453d3801c3e3fd7e0bb00c6cc1e1d941df",
                 )
-                .unwrap(),
+                .unwrap()
+                .into(),
                 encryption_nonce: U96::from_str_radix("11856476099097235301", 10).unwrap(),
                 message_version: 85,
                 recent_block_hash: alloy_primitives::B256::from_slice(
@@ -465,7 +496,7 @@ mod tests {
                 address: alloy_primitives::address!("0xdac17f958d2ee523a2206206994597c13d831ec7"),
                 nonce: 1,
             }
-            .into_signed(Signature::new(
+            .into_signed(alloy_primitives::Signature::new(
                 alloy_primitives::b256!(
                     "0x1fd474b1f9404c0c5df43b7620119ffbc3a1c3f942c73b6e14e9f55255ed9b1d"
                 )
@@ -498,8 +529,8 @@ mod tests {
 
         // Check seismic elements
         assert_eq!(
-            tx.seismic_elements.encryption_pubkey.serialize(),
-            decoded_tx.seismic_elements.encryption_pubkey.serialize()
+            tx.seismic_elements.encapsulated_key,
+            decoded_tx.seismic_elements.encapsulated_key
         );
         assert_eq!(
             tx.seismic_elements.encryption_nonce,
@@ -527,7 +558,6 @@ mod compact_remainder_tests {
     use alloy_primitives::hex;
     use proptest::prelude::*;
     use proptest_arbitrary_interop::arb;
-    use secp256k1::PublicKey;
 
     fn sample_tx(input: &'static [u8]) -> AlloyTxSeismic {
         AlloyTxSeismic {
@@ -539,13 +569,11 @@ mod compact_remainder_tests {
             to: TxKind::Create,
             value: U256::from(1u64),
             seismic_elements: TxSeismicElements {
-                encryption_pubkey: PublicKey::from_slice(
-                    &hex::decode(
-                        "02d211b6b0a191b9469bb3674e9c609f453d3801c3e3fd7e0bb00c6cc1e1d941df",
-                    )
-                    .unwrap(),
+                encapsulated_key: hex::decode(
+                    "02d211b6b0a191b9469bb3674e9c609f453d3801c3e3fd7e0bb00c6cc1e1d941df",
                 )
-                .unwrap(),
+                .unwrap()
+                .into(),
                 encryption_nonce: U96::from(123u64),
                 message_version: 0,
                 recent_block_hash: alloy_primitives::B256::ZERO,
@@ -629,17 +657,8 @@ mod compact_remainder_tests {
     // whole buffer is consumed — exercises `AlloyTxSeismic::from_compact` via the envelope decoder.
     #[test]
     fn seismic_envelope_consumes_buffer() {
-        let signature = Signature::new(
-            alloy_primitives::b256!(
-                "0x1fd474b1f9404c0c5df43b7620119ffbc3a1c3f942c73b6e14e9f55255ed9b1d"
-            )
-            .into(),
-            alloy_primitives::b256!(
-                "0x29aca24813279a901ec13b5f7bb53385fa1fc627b946592221417ff74a49600d"
-            )
-            .into(),
-            false,
-        );
+        let signature =
+            PqSignature::new(Bytes::from_static(&[0x1f; 5]), Bytes::from_static(&[0x29; 7]));
         for gas_payment in [
             GasPayment::Auto,
             GasPayment::Native,
@@ -647,7 +666,7 @@ mod compact_remainder_tests {
         ] {
             let mut tx = sample_tx(&[0x24]);
             tx.gas_payment = gas_payment;
-            let envelope = SeismicTxEnvelope::Seismic(Signed::new_unhashed(tx, signature));
+            let envelope = SeismicTxEnvelope::Seismic(PqSigned::new_unhashed(tx, signature.clone()));
             let mut buf = BytesMut::new();
             let len = Compact::to_compact(&envelope, &mut buf);
             let (decoded, remainder) = <SeismicTxEnvelope as Compact>::from_compact(&buf, len);

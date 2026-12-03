@@ -9,7 +9,7 @@
 //! crashing on corrupt DB entries (see: github.com/paradigmxyz/reth/issues/16052).
 
 use alloy_consensus::TxLegacy;
-use alloy_primitives::{Signature, TxKind, U256};
+use alloy_primitives::{TxKind, U256};
 use reth_db::{tables, test_utils::create_test_rw_db};
 use reth_db_api::{
     cursor::DbCursorRW,
@@ -19,12 +19,12 @@ use reth_db_api::{
     Database, DatabaseError,
 };
 use reth_seismic_primitives::SeismicTransactionSigned;
-use seismic_alloy_consensus::SeismicTypedTransaction;
+use seismic_alloy_consensus::{PqSignature, SeismicTypedTransaction};
 
 /// The zstd flag in the first byte of a compact-encoded transaction.
 const ZSTD_FLAG: u8 = 0b0000_1000;
-/// Length of the signature (r + s) in a compact-encoded transaction.
-const SIGNATURE_LEN: usize = 64;
+/// An empty public key and an empty signature in a compact-encoded transaction: two zero lengths.
+const EMPTY_SIGNATURE: [u8; 8] = [0; 8];
 
 type TxTable = tables::Transactions<SeismicTransactionSigned>;
 
@@ -40,7 +40,7 @@ fn valid_test_tx() -> SeismicTransactionSigned {
     };
     SeismicTransactionSigned::new_unhashed(
         SeismicTypedTransaction::Legacy(inner),
-        Signature::new(U256::from(1), U256::from(2), false),
+        PqSignature::default(),
     )
 }
 
@@ -65,15 +65,15 @@ fn corrupt_db_entry_returns_decode_error() {
     // Overwrite with corrupt bytes that have the zstd flag set.
     //
     // `Compact` layout of `SeismicTransactionSigned`:
-    //   byte 0:       flags — bit 0: sig high bit, bits 1-2: tx type, bit 3: zstd flag
-    //   bytes 1-64:   signature (r: 32 bytes, s: 32 bytes)
-    //   bytes 65+:    transaction body (zstd compressed if bit 3 is set)
+    //   byte 0:       flags — bit 0: unused, bits 1-2: tx type, bit 3: zstd flag
+    //   then:         public key and signature, each behind a 4-byte length
+    //   then:         transaction body (zstd compressed if bit 3 is set)
     {
         let rw_tx = db.tx_mut().expect("failed to open write tx");
         let key = RawKey::<u64>::new(tx_num);
 
         let mut corrupt_bytes = vec![ZSTD_FLAG];
-        corrupt_bytes.extend_from_slice(&[0x01; SIGNATURE_LEN]);
+        corrupt_bytes.extend_from_slice(&EMPTY_SIGNATURE);
         corrupt_bytes.extend_from_slice(&[0xDE, 0xAD, 0xBE, 0xEF, 0x00, 0x01]);
         let corrupt_value = RawValue::<<TxTable as Table>::Value>::from_vec(corrupt_bytes);
 

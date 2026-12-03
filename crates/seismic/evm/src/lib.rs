@@ -398,7 +398,7 @@ mod tests {
         primitives::Log,
         state::AccountInfo,
     };
-    use seismic_revm::transaction::abstraction::SeismicTransaction;
+    use seismic_revm::{handler::TX_SIGNATURE_GAS, transaction::abstraction::SeismicTransaction};
     use std::sync::Arc;
 
     fn test_evm_config() -> SeismicEvmConfig {
@@ -1246,7 +1246,7 @@ mod tests {
                             evm.transact_system_call(caller, contract, Default::default())
                         } else {
                             let mut tx = transfer_tx(caller, Some(env.cfg_env.chain_id));
-                            tx.base.gas_limit = 100_000;
+                            tx.base.gas_limit = 100_000 + TX_SIGNATURE_GAS;
                             tx.base.gas_price = u128::from(env.block_env.basefee);
                             evm.transact(tx)
                         }
@@ -1288,7 +1288,7 @@ mod tests {
         SeismicTransaction {
             base: TxEnv {
                 caller,
-                gas_limit: 21_000,
+                gas_limit: 21_000 + TX_SIGNATURE_GAS,
                 gas_price: 0,
                 gas_priority_fee: None,
                 kind: TxKind::Call(Address::with_last_byte(0xbb)),

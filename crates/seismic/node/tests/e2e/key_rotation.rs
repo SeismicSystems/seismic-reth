@@ -1,13 +1,15 @@
 //! RPC simulations must never publish speculative rotations to the live keyring.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use crate::common::e2e::{ensure_mock_purpose_keys, seismic_payload_attributes, test_chain_spec};
+use crate::common::e2e::{
+    ensure_mock_purpose_keys, seismic_payload_attributes, test_chain_spec, Wallet,
+};
 use alloy_primitives::{Bytes, TxKind, U256};
 use alloy_rpc_types::Block;
 use alloy_sol_types::{sol, SolCall};
 use jsonrpsee::http_client::HttpClientBuilder;
 use reth_chainspec::make_genesis_header;
-use reth_e2e_test_utils::{setup_engine, wallet::Wallet};
+use reth_e2e_test_utils::setup_engine;
 use reth_primitives_traits::SealedHeader;
 use reth_provider::StateProviderFactory;
 use reth_seismic_keys::registry::{ADMIN_SLOT, KEY_ROTATION_REGISTRY, ROTATIONS_LEN_SLOT};
@@ -52,6 +54,7 @@ async fn simulate_v1_keeps_rotation_local_on_success_and_error() -> eyre::Result
         seismic_payload_attributes,
     ))
     .await??;
+    let wallet = Wallet::default().with_chain_id(wallet.chain_id);
     let node = nodes.pop().unwrap();
     let client = HttpClientBuilder::default().build(node.rpc_url())?;
     let genesis_hash = node.block_hash(0);

@@ -205,7 +205,8 @@ mod tests {
     use reth_seismic_chainspec::SEISMIC_MAINNET;
     use reth_seismic_primitives::SeismicTransactionSigned;
     use reth_seismic_test_utils::{
-        get_seismic_tx, get_signed_seismic_tx, get_signing_private_key, sign_seismic_tx,
+        get_seismic_tx, get_signed_seismic_tx, get_signing_address, get_signing_private_key,
+        sign_seismic_tx,
     };
     use reth_transaction_pool::{
         blobstore::InMemoryBlobStore, error::InvalidPoolTransactionError,
@@ -232,7 +233,7 @@ mod tests {
     #[test]
     fn local_backup_wire_and_pooled_conversions_preserve_authenticated_selectors() {
         let key = get_signing_private_key();
-        let sender = Address::from_private_key(&key);
+        let sender = get_signing_address();
         for message_version in [0, 2] {
             for gas_payment in [
                 GasPayment::Auto,
@@ -281,7 +282,7 @@ mod tests {
     #[test]
     fn pooled_wire_rejects_signed_reads_for_every_payment_selector() {
         let key = get_signing_private_key();
-        let sender = Address::from_private_key(&key);
+        let sender = get_signing_address();
         for gas_payment in
             [GasPayment::Auto, GasPayment::Native, GasPayment::Token(Address::with_last_byte(0x43))]
         {
