@@ -99,6 +99,7 @@ impl FuzzSeismicTx {
             },
             tx_hash: Default::default(),
             decryption_failed: false,
+            wire_input: None,
             signed_read: false,
             gas_payment: if tx_type == 0x4A {
                 match self.gas_payment_selector % 3 {

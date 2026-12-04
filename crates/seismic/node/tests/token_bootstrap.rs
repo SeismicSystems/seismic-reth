@@ -4,7 +4,6 @@
 mod common;
 
 use alloy_primitives::{Address, Bytes, B256, U256};
-use alloy_signer_local::PrivateKeySigner;
 use alloy_sol_types::SolCall;
 use common::gas_tokens::{
     transferCall, TokenKind, TokenTestContext, IMPLEMENTATION_SLOT, PROXY_ADMIN, TOKEN_PROXY,
@@ -13,12 +12,13 @@ use jsonrpsee::{core::client::ClientT, rpc_params};
 use reth_provider::StateProviderFactory;
 use reth_seismic_chainspec::SEISMIC_DEV;
 use seismic_alloy_consensus::GasPayment;
+use seismic_alloy_network::wallet::PqSigner;
 use seismic_revm::gas_token_registry::{token_metadata_slot, GAS_TOKEN_REGISTRY, TOKEN_COUNT_SLOT};
 
 async fn assert_bootstrap_and_fee_execution(kind: TokenKind, proxy: bool) -> eyre::Result<()> {
     let original_admin = SEISMIC_DEV.genesis.alloc.get(&PROXY_ADMIN).unwrap().storage.clone();
     let mut context = TokenTestContext::new(proxy).await?;
-    let signer = PrivateKeySigner::random();
+    let signer = PqSigner::from_seed(&B256::random().0);
     let holder = signer.address();
     {
         let state = context.node.inner.provider.latest()?;

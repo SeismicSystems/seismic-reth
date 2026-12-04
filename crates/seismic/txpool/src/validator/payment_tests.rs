@@ -7,7 +7,7 @@ use alloy_consensus::{
     transaction::Recovered, SignableTransaction, Transaction, TxEip4844, TxLegacy,
 };
 use alloy_eips::eip2718::Encodable2718;
-use alloy_primitives::{Address, Bytes, FlaggedStorage, Signature, TxKind, B256, U256};
+use alloy_primitives::{Address, Bytes, FlaggedStorage, TxKind, B256, U256};
 use reth_primitives_traits::{Account, Bytecode};
 use reth_provider::{
     test_utils::{ExtendedAccount, MockEthProvider},
@@ -24,7 +24,7 @@ use reth_trie_common::{
     MultiProofTargets, StorageMultiProof, StorageProof, TrieInput,
 };
 use revm::{context::result::InvalidTransaction, database::BundleState};
-use seismic_alloy_consensus::{GasPayment as SignedGasPayment, TxSeismic};
+use seismic_alloy_consensus::{GasPayment as SignedGasPayment, PqSignature, TxSeismic};
 use seismic_revm::gas_token_registry::{
     balance_storage_key, token_metadata_slot, SelectedPayment, TokenPrecision, GAS_TOKEN_REGISTRY,
     TOKEN_COUNT_SLOT,
@@ -34,8 +34,8 @@ use std::sync::{
     Mutex,
 };
 
-const GAS_LIMIT: u64 = 100_000;
-const GAS_PRICE: u128 = 10_000_000_000;
+const GAS_LIMIT: u64 = 200_000;
+const GAS_PRICE: u128 = 5_000_000_000;
 const GAS_COST: u128 = GAS_LIMIT as u128 * GAS_PRICE;
 
 fn sender() -> Address {
@@ -121,8 +121,7 @@ fn pooled(selector: SignedGasPayment, value: U256) -> SeismicPooledTransaction {
         ..Default::default()
     };
     tx.seismic_elements.expires_at_block = u64::MAX;
-    let signed: SeismicTransactionSigned =
-        tx.into_signed(Signature::new(U256::from(1), U256::from(1), false)).into();
+    let signed: SeismicTransactionSigned = tx.into_signed(PqSignature::default()).into();
     let recovered = Recovered::new_unchecked(signed, sender());
     let len = recovered.encode_2718_len();
     SeismicPooledTransaction::new(recovered, len)
@@ -157,8 +156,7 @@ fn with_nonce_and_price(
     };
     tx.nonce = nonce;
     tx.gas_price = gas_price;
-    let signed: SeismicTransactionSigned =
-        tx.into_signed(Signature::new(U256::from(1), U256::from(1), false)).into();
+    let signed: SeismicTransactionSigned = tx.into_signed(PqSignature::default()).into();
     let encoded_length = signed.encode_2718_len();
     SeismicPooledTransaction::new(Recovered::new_unchecked(signed, sender()), encoded_length)
 }
@@ -521,8 +519,7 @@ async fn standard_transactions_use_registered_auto_payment() {
         to: TxKind::Call(token(0x43)),
         ..Default::default()
     };
-    let signed: SeismicTransactionSigned =
-        tx.into_signed(Signature::new(U256::from(1), U256::from(1), false)).into();
+    let signed: SeismicTransactionSigned = tx.into_signed(PqSignature::default()).into();
     let recovered = Recovered::new_unchecked(signed, sender());
     let len = recovered.encode_2718_len();
     let validator = validator(client);
@@ -810,8 +807,7 @@ async fn shielded_zero_public_balance_is_eligible_when_maximum_fee_is_zero() {
         ..Default::default()
     };
     tx.seismic_elements.expires_at_block = u64::MAX;
-    let signed: SeismicTransactionSigned =
-        tx.into_signed(Signature::new(U256::from(1), U256::from(1), false)).into();
+    let signed: SeismicTransactionSigned = tx.into_signed(PqSignature::default()).into();
     let recovered = Recovered::new_unchecked(signed, sender());
     let len = recovered.encode_2718_len();
     let validator = validator(client);

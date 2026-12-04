@@ -14,15 +14,14 @@ use seismic_alloy_consensus::{
     Decodable712, GasPayment, SeismicTxEnvelope, TxSeismicElements, TypedDataRequest,
     SEISMIC_TX_TYPE_ID,
 };
-use seismic_alloy_network::{SeismicReth, TransactionBuilder};
 use seismic_alloy_rpc_types::{SeismicCallRequest, SeismicTransactionRequest};
 
 use crate::ext::ext_decryption_error;
-use alloy_seismic_evm::secp256k1::SecretKey;
 use seismic_alloy_consensus::InputDecryptionElements;
+use seismic_crypto::pq::TxDecapsulationKey;
 
 /// Override the request for seismic calls
-pub const fn seismic_override_call_request(request: &mut SeismicTransactionRequest) {
+pub fn seismic_override_call_request(request: &mut SeismicTransactionRequest) {
     // If user calls with the standard (unsigned) eth_call,
     // then disregard whatever they put in the from field
     // They will still be able to read public contract functions,
@@ -97,19 +96,27 @@ pub fn resolve_seismic_call(request: SeismicCallRequest) -> Result<SeismicCall, 
             // EIP-712-signed payload as RLP bytes (with `message_version = 2`).
             // Once we have updated our clients and are sure no one is submitting via this path,
             // we can delete this arm and the `TypedData` variant entirely.
-            let req = SeismicTransactionRequest::decode_712(&typed_request)
-                .map_err(|_e| EthApiError::FailedToDecodeSignedTransaction)?;
-            // Bound the calldata before the downstream ECDH/AES decrypt — same limit as the bytes
-            // path, so the guard can't be bypassed by submitting via TypedData instead of Bytes.
-            check_signed_read_input_size(req.inner.input.input().map_or(0, |b| b.len()))?;
+            if let Some(input) = typed_request.data.message.get("input").and_then(|v| v.as_str()) {
+                check_signed_read_input_size(
+                    input.strip_prefix("0x").unwrap_or(input).len().div_ceil(2),
+                )?;
+            }
+            let signed = typed_request
+                .decode_tx()
+                .map_err(|_| EthApiError::FailedToDecodeSignedTransaction)?;
+            use alloy_eips::eip2718::Encodable2718;
+            let envelope: SeismicTxEnvelope = signed.into();
+            check_signed_read_input_size(envelope.encode_2718_len())?;
+            let recovered = SignedTransaction::try_into_recovered(envelope)
+                .or(Err(EthApiError::InvalidTransactionSignature))?;
+            let req: SeismicTransactionRequest = recovered.into();
             ensure_signed_read_request(&req)?;
             Ok(SeismicCall::SignedRead(req))
         }
 
         SeismicCallRequest::Bytes(bytes) => {
             let tx = recover_raw_seismic_call_tx(&bytes)?;
-            let mut req: SeismicTransactionRequest = tx.inner().clone().into();
-            TransactionBuilder::<SeismicReth>::set_from(&mut req, tx.signer());
+            let req: SeismicTransactionRequest = tx.into();
             ensure_signed_read_request(&req)?;
             Ok(SeismicCall::SignedRead(req))
         }
@@ -135,14 +142,9 @@ fn ensure_signed_read_request(request: &SeismicTransactionRequest) -> Result<(),
     Ok(())
 }
 
-/// Reject a signed read whose payload exceeds the configured size cap, before any of the unmetered
-/// decrypt crypto (decode, keccak sighash, secp256k1 recovery, ECDH, AES-GCM) runs.
-///
-/// A signed read is a transaction that skips the mempool, so we hold it to the same per-tx size
-/// limit real transactions obey (`--seismic.rpc.max-signed-read-input-bytes`, default
-/// `DEFAULT_MAX_TX_INPUT_BYTES`). Both submission paths gate on this so the bound can't be bypassed
-/// by choosing one format over the other: `len` is the raw tx size on the bytes path, the calldata
-/// size on the typed-data path.
+/// Enforce the configured signed-read byte limit before signature verification and decryption.
+/// The raw path counts the received bytes. The typed path first bounds hex calldata and then
+/// checks the reconstructed envelope, including the KEM ciphertext and PQ signature.
 fn check_signed_read_input_size(len: usize) -> Result<(), EthApiError> {
     let max = reth_node_core::args::seismic_rpc_args().max_signed_read_input_bytes;
     if len > max {
@@ -198,7 +200,7 @@ pub fn parse_request_sender(request: &SeismicTransactionRequest) -> Result<Addre
 /// before their calldata is decrypted with the node's secret key.
 pub fn seismic_call_to_plaintext_tx<P>(
     call: &SeismicCall,
-    secret_key: &SecretKey,
+    secret_key: &TxDecapsulationKey,
     provider: &P,
 ) -> Result<SeismicTransactionRequest, EthApiError>
 where
@@ -304,13 +306,14 @@ mod test {
     use alloy_primitives::{
         aliases::U96,
         hex::{self, FromHex},
-        Address, Bytes, FixedBytes, Signature, B256, U256,
+        Address, Bytes, FixedBytes, B256, U256,
     };
     use alloy_rpc_types::{TransactionInput, TransactionRequest};
     use reth_primitives_traits::SignedTransaction;
     use reth_seismic_primitives::SeismicTransactionSigned;
-    use reth_seismic_test_utils::{get_seismic_tx, get_signing_private_key, sign_seismic_tx};
-    use secp256k1::PublicKey;
+    use reth_seismic_test_utils::{
+        get_seismic_tx, get_signing_address, get_signing_private_key, sign_seismic_tx,
+    };
     use seismic_alloy_consensus::{
         GasPayment, InputDecryptionElements, SeismicTxEnvelope, TxSeismic, TxSeismicElements,
         TypedDataRequest, SEISMIC_TX_TYPE_ID,
@@ -320,10 +323,7 @@ mod test {
 
     fn dummy_seismic_elements() -> TxSeismicElements {
         TxSeismicElements {
-            encryption_pubkey: PublicKey::from_str(
-                "028e76821eb4d77fd30223ca971c49738eb5b5b71eabe93f96b348fdce788ae5a0",
-            )
-            .unwrap(),
+            encapsulated_key: TxSeismicElements::default().encapsulated_key,
             encryption_nonce: U96::from_str("0x7da3a99bf0f90d56551d99ea").unwrap(),
             message_version: 2,
             recent_block_hash: B256::ZERO,
@@ -395,7 +395,7 @@ mod test {
         payment: GasPayment,
     ) -> SeismicCallRequest {
         let signing_key = get_signing_private_key();
-        let sender = Address::from_public_key(signing_key.verifying_key());
+        let sender = get_signing_address();
         let mut tx = get_seismic_tx(sender, B256::ZERO);
         tx.seismic_elements.signed_read = signed_read;
         if typed_data {
@@ -420,7 +420,7 @@ mod test {
     fn rejects_unsigned_explicit_selection_before_sanitization() {
         for elements in [None, Some(dummy_seismic_elements())] {
             for payment in [GasPayment::Native, GasPayment::Token(Address::repeat_byte(0x44))] {
-                let mut request = spoofed_request(elements);
+                let mut request = spoofed_request(elements.clone());
                 request.gas_payment = payment;
                 let error = resolve_seismic_call(SeismicCallRequest::TransactionRequest(request))
                     .unwrap_err();
@@ -521,25 +521,6 @@ mod test {
 
     #[test]
     fn test_typed_data_tx_hash() {
-        let r_bytes =
-            hex::decode("e93185920818650416b4b0cc953c48f59fd9a29af4b7e1c4b1ac4824392f9220")
-                .unwrap();
-        let s_bytes =
-            hex::decode("79b76b064a83d423997b7234c575588f60da5d3e1e0561eff9804eb04c23789a")
-                .unwrap();
-        let mut r_padded = [0u8; 32];
-        let mut s_padded = [0u8; 32];
-        let r_start = 32 - r_bytes.len();
-        let s_start = 32 - s_bytes.len();
-
-        r_padded[r_start..].copy_from_slice(&r_bytes);
-        s_padded[s_start..].copy_from_slice(&s_bytes);
-
-        let r = U256::from_be_bytes(r_padded);
-        let s = U256::from_be_bytes(s_padded);
-
-        let signature = Signature::new(r, s, false);
-
         let tx = TxSeismic {
             chain_id: 5124,
             nonce: 48,
@@ -550,7 +531,7 @@ mod test {
             value: U256::from_str("1000000000000000").unwrap(),
             input: Bytes::from_str("0x4e69e56c3bb999b8c98772ebb32aebcbd43b33e9e65a46333dfe6636f37f3009e93bad334235aec73bd54d11410e64eb2cab4da8").unwrap(),
             seismic_elements: TxSeismicElements {
-                encryption_pubkey: PublicKey::from_str("028e76821eb4d77fd30223ca971c49738eb5b5b71eabe93f96b348fdce788ae5a0").unwrap(),
+                encapsulated_key: TxSeismicElements::default().encapsulated_key,
                 encryption_nonce: U96::from_str("0x7da3a99bf0f90d56551d99ea").unwrap(),
                 message_version: 2,
                 recent_block_hash: alloy_primitives::B256::from_slice(&hex::decode("1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef").unwrap()),
@@ -559,10 +540,11 @@ mod test {
             },
             authorization_list: vec![],
         };
+        let signature = sign_seismic_tx(&tx, &get_signing_private_key());
 
         let signed = SeismicTransactionSigned::new_unhashed(
             seismic_alloy_consensus::SeismicTypedTransaction::Seismic(tx.clone()),
-            signature,
+            signature.clone(),
         );
         let signed_hash = signed.recalculate_hash();
         let signed_sighash = signed.signature_hash();
@@ -574,15 +556,13 @@ mod test {
         let recovered_hash = recovered.tx_hash();
         let recovered_sighash = recovered.signature_hash();
 
-        let expected_tx_hash = FixedBytes::<32>::from_hex(
-            "0x715a612f214d67abecfd8d2201ed342187c072c17327fea5c99144be22d6c2ed",
-        )
-        .unwrap();
+        // Signing is randomized, so the transaction hash is not a fixed value.
+        let expected_tx_hash = alloy_primitives::keccak256(signed.encoded_2718());
         assert_eq!(signed_hash, expected_tx_hash);
         assert_eq!(recovered_hash, expected_tx_hash);
 
         let expected_sighash = FixedBytes::<32>::from_hex(
-            "adc0121c2afffe950838e858f85aff4c56b43ab914d19763eed2d6db76906228",
+            "0e4469e8c75fb46ab2db4fde955588b581de54e4153f04b34d7b7b1c749a4ff8",
         )
         .unwrap();
         assert_eq!(signed_sighash, expected_sighash);
@@ -606,6 +586,19 @@ mod test {
         let data = vec![0u8; cap];
         let err = super::recover_raw_seismic_call_tx(&data).unwrap_err().to_string().to_lowercase();
         assert!(!err.contains("signed-read payload exceeds"), "{err}");
+    }
+
+    #[test]
+    fn typed_read_limit_counts_pq_signature_and_kem_fields() {
+        let SeismicCallRequest::TypedData(mut typed) = signed_seismic_request(true, true) else {
+            unreachable!()
+        };
+        let cap = reth_node_core::args::seismic_rpc_args().max_signed_read_input_bytes;
+        // Calldata alone fits. Its signed envelope exceeds the cap and must be rejected
+        // before the now-stale signature is verified.
+        typed.data.message["input"] = format!("0x{}", "00".repeat(cap)).into();
+        let err = resolve_seismic_call(SeismicCallRequest::TypedData(typed)).unwrap_err();
+        assert!(err.to_string().contains("signed-read payload exceeds"), "{err}");
     }
 
     #[test]
@@ -712,7 +705,7 @@ mod test {
                 eth::SignableSeismicTransactionRequest, utils::seismic_call_to_plaintext_tx,
             };
             use reth_rpc_convert::transaction::TryIntoTxEnv;
-            let key = seismic_crypto::well_known_tx_io_keypair().secret_key();
+            let tx_io = seismic_crypto::pq::TxIoKeypair::well_known();
             let provider = MockProvider::default();
             provider.add_canonical(0, B256::ZERO);
             for typed_data in [false, true] {
@@ -727,7 +720,8 @@ mod test {
                         super::signed_seismic_request_with_payment(true, typed_data, selector),
                     )
                     .unwrap();
-                    let plaintext = seismic_call_to_plaintext_tx(&call, &key, &provider).unwrap();
+                    let plaintext =
+                        seismic_call_to_plaintext_tx(&call, tx_io.secret_key(), &provider).unwrap();
                     assert_eq!(plaintext.gas_payment, selector);
                     assert_eq!(
                         plaintext.inner.input.input.as_ref(),
@@ -876,20 +870,40 @@ mod test {
             // `seismic_elements`; if it's absent the request must be rejected outright rather than
             // silently skipping freshness validation and proceeding to decrypt.
             use crate::utils::{seismic_call_to_plaintext_tx, SeismicCall};
-            use alloy_seismic_evm::secp256k1::SecretKey;
 
-            let secret_key = SecretKey::from_slice(&[1u8; 32]).unwrap();
+            let tx_io = seismic_crypto::pq::TxIoKeypair::from_seed(&[1u8; 64]);
             // Provider is never touched: the missing-elements check fires before any lookup.
             let provider = MockProvider::default();
             let request = super::spoofed_request(None);
 
             let err = seismic_call_to_plaintext_tx(
                 &SeismicCall::SignedRead(request),
-                &secret_key,
+                tx_io.secret_key(),
                 &provider,
             )
             .unwrap_err();
             assert!(err.to_string().contains("signed read missing seismic_elements"), "{err}");
         }
+    }
+
+    #[test]
+    fn typed_data_invalid_signature_returns_invalid_transaction_signature() {
+        let mut tx = get_seismic_tx(get_signing_address(), B256::ZERO);
+        tx.seismic_elements.message_version = 2;
+        tx.seismic_elements.signed_read = true;
+        let sig = sign_seismic_tx(&tx, &get_signing_private_key());
+        let mut tampered_sig = sig.signature().to_vec();
+        tampered_sig[0] ^= 0x01;
+        let bad_sig = seismic_alloy_consensus::PqSignature::new(
+            sig.public_key().clone(),
+            Bytes::from(tampered_sig),
+        );
+        let typed_request = TypedDataRequest { data: tx.eip712_to_type_data(), signature: bad_sig };
+
+        let err = resolve_seismic_call(SeismicCallRequest::TypedData(typed_request)).unwrap_err();
+        assert!(
+            matches!(err, reth_rpc_eth_types::EthApiError::InvalidTransactionSignature),
+            "expected InvalidTransactionSignature, got {err:?}"
+        );
     }
 }

@@ -34,13 +34,20 @@ pub trait FromTxCompact {
     /// The transaction type that represents the set of transactions.
     type TxType;
 
+    /// The signature type the transactions carry.
+    type Signature;
+
     /// Deserializes inner transaction using [`Compact`] encoding. The concrete type is determined
     /// by `tx_type`. The `signature` is added to create typed and signed transaction.
     ///
     /// Returns a tuple of 2 elements. The first element is the deserialized value and the second
     /// is a byte slice created from `buf` with a starting position advanced by the exact amount
     /// of bytes consumed for this process.  
-    fn from_tx_compact(buf: &[u8], tx_type: Self::TxType, signature: Signature) -> (Self, &[u8])
+    fn from_tx_compact(
+        buf: &[u8],
+        tx_type: Self::TxType,
+        signature: Self::Signature,
+    ) -> (Self, &[u8])
     where
         Self: Sized;
 }
@@ -59,6 +66,7 @@ impl<Eip4844: Compact + Transaction> ToTxCompact for EthereumTxEnvelope<Eip4844>
 
 impl<Eip4844: Compact + Transaction> FromTxCompact for EthereumTxEnvelope<Eip4844> {
     type TxType = TxType;
+    type Signature = Signature;
 
     fn from_tx_compact(buf: &[u8], tx_type: TxType, signature: Signature) -> (Self, &[u8]) {
         match tx_type {
@@ -92,9 +100,9 @@ impl<Eip4844: Compact + Transaction> FromTxCompact for EthereumTxEnvelope<Eip484
 }
 
 /// A trait for types convertible from a compact transaction type.
-pub trait Envelope: FromTxCompact<TxType: Compact> {
+pub trait Envelope: FromTxCompact<TxType: Compact, Signature: Compact> {
     ///Returns the signature
-    fn signature(&self) -> &Signature;
+    fn signature(&self) -> &Self::Signature;
 
     ///Returns the tx type
     fn tx_type(&self) -> Self::TxType;
@@ -185,7 +193,7 @@ impl<T: Envelope + ToTxCompact + Transaction + Send + Sync> CompactEnvelope for 
         let tx_bits = (flags & 0b110) >> 1;
         let zstd_bit = flags >> 3;
 
-        let (signature, buf) = Signature::from_compact(buf, sig_bit);
+        let (signature, buf) = T::Signature::from_compact(buf, sig_bit);
 
         let (transaction, buf) = if zstd_bit != 0 {
             #[cfg(feature = "std")]

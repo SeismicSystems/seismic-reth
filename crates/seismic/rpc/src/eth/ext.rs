@@ -21,7 +21,6 @@ use alloy_rpc_types_eth::{
     simulate::{SimBlock as EthSimBlock, SimulatePayload as EthSimulatePayload, SimulatedBlock},
     AccountInfo, Bundle, EthCallResponse, StateContext,
 };
-use alloy_seismic_evm::secp256k1::{PublicKey, SecretKey};
 use jsonrpsee::{
     core::{async_trait, RegisterMethodError, RpcResult},
     proc_macros::rpc,
@@ -48,6 +47,7 @@ use seismic_alloy_rpc_types::{
     SeismicCallRequest, SeismicRawTxRequest, SeismicTransactionRequest,
     SimBlock as SeismicSimBlock, SimulatePayload as SeismicSimulatePayload,
 };
+use seismic_crypto::pq::TxDecapsulationKey;
 use serde::{Deserialize, Serialize};
 use std::{
     net::{Ipv4Addr, SocketAddr, SocketAddrV4},
@@ -69,7 +69,7 @@ pub const COMPATIBILITY_BALANCE: U256 =
 pub trait SeismicApi {
     /// Returns the network public key.
     #[method(name = "getTeePublicKey")]
-    async fn get_tee_public_key(&self) -> RpcResult<PublicKey>;
+    async fn get_tee_public_key(&self) -> RpcResult<Bytes>;
 
     /// Returns the active key epoch, its network public key, and the pending key
     /// rotation (if one is announced), so wallets can pre-fetch the next key, switch
@@ -96,7 +96,7 @@ pub struct KeyEpochInfo {
     pub activation_block: u64,
     /// The network encryption key wallets encrypt to today; identical to
     /// `seismic_getTeePublicKey`.
-    pub tee_public_key: PublicKey,
+    pub tee_public_key: Bytes,
     /// The announced-but-not-yet-activated rotation, if any.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pending_rotation: Option<PendingRotation>,
@@ -115,7 +115,7 @@ pub struct PendingRotation {
     /// The next network encryption key, present once this node has fetched it from
     /// its custodian (usually well before activation).
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub tee_public_key: Option<PublicKey>,
+    pub tee_public_key: Option<Bytes>,
 }
 
 /// Public devp2p information for a Seismic node.
@@ -146,10 +146,10 @@ impl<P: PeersInfo> SeismicApi<P> {
 
 #[async_trait]
 impl<P: PeersInfo + 'static> SeismicApiServer for SeismicApi<P> {
-    async fn get_tee_public_key(&self) -> RpcResult<PublicKey> {
+    async fn get_tee_public_key(&self) -> RpcResult<Bytes> {
         trace!(target: "rpc::seismic", "Serving seismic_getTeePublicKey");
         let (_, keys) = self.keyring.current().map_err(keyring_unavailable_error)?;
-        Ok(keys.tx_io.public_key())
+        Ok(Bytes::copy_from_slice(keys.tx_io.public_key()))
     }
 
     async fn get_key_epoch_info(&self) -> RpcResult<KeyEpochInfo> {
@@ -184,12 +184,14 @@ fn key_epoch_info(
         view.schedule.pending_after(view.head_number).map(|entry| PendingRotation {
             epoch: entry.epoch,
             activation_block: entry.activation_block,
-            tee_public_key: keyring.keys_for_epoch(entry.epoch).map(|k| k.tx_io.public_key()),
+            tee_public_key: keyring
+                .keys_for_epoch(entry.epoch)
+                .map(|k| Bytes::copy_from_slice(k.tx_io.public_key())),
         });
     Ok(KeyEpochInfo {
         current_epoch,
         activation_block,
-        tee_public_key: keys.tx_io.public_key(),
+        tee_public_key: Bytes::copy_from_slice(keys.tx_io.public_key()),
         pending_rotation,
     })
 }
@@ -312,12 +314,12 @@ impl<Eth> EthApiExt<Eth> {
     // TODO(purpose-key rotation, spec §8): once activation enforcement lands, retry
     // AEAD failures once with the previous epoch's key within the freshness window
     // to smooth the boundary. Dead code until rotations can activate.
-    fn tx_io_sk(&self) -> Result<SecretKey, EthApiError> {
+    fn tx_io_sk(&self) -> Result<TxDecapsulationKey, EthApiError> {
         let (_, keys) = self
             .keyring
             .current()
             .map_err(|e| EthApiError::Other(Box::new(keyring_unavailable_error(e))))?;
-        Ok(keys.tx_io.secret_key())
+        Ok(keys.tx_io.secret_key().clone())
     }
 
     /// Build transaction metadata for encryption/decryption.
@@ -371,7 +373,7 @@ impl<Eth> EthApiExt<Eth> {
     fn reencrypt_revert_output<E>(
         err: E,
         seismic_tx_request: &SeismicTransactionRequest,
-        tx_io_sk: &SecretKey,
+        tx_io_sk: &TxDecapsulationKey,
     ) -> Result<E, EthApiError>
     where
         E: AsEthApiError + FromEthApiError,
@@ -428,26 +430,25 @@ fn rebuild_simulated_signed_read_tx(
 /// simulated blocks, each reconstructed header is linked to the hash of the preceding
 /// reconstructed block.
 fn reconstruct_simulated_blocks<Halt>(
-    seismic_sim_blocks: &[SeismicSimBlock<SeismicCallRequest>],
+    resolved_blocks: &[Vec<SeismicCall>],
     raw_results: Vec<SimulatedBlockExecution<SeismicPrimitives, Halt>>,
 ) -> Result<Vec<SimulatedBlockExecution<SeismicPrimitives, Halt>>, EthApiError> {
-    if seismic_sim_blocks.len() != raw_results.len() {
+    if resolved_blocks.len() != raw_results.len() {
         return Err(EthApiError::InternalEthError)
     }
 
     let mut reconstructed = Vec::with_capacity(raw_results.len());
     let mut parent_hash = None;
 
-    for (sim_block, execution) in seismic_sim_blocks.iter().zip(raw_results) {
-        if sim_block.calls.len() != execution.block.body().transactions.len() {
+    for (calls, execution) in resolved_blocks.iter().zip(raw_results) {
+        if calls.len() != execution.block.body().transactions.len() {
             return Err(EthApiError::InternalEthError)
         }
 
-        let mut response_transactions = Vec::with_capacity(sim_block.calls.len());
-        for (call, executed_tx) in
-            sim_block.calls.iter().zip(execution.block.clone_transactions_recovered())
+        let mut response_transactions = Vec::with_capacity(calls.len());
+        for (call, executed_tx) in calls.iter().zip(execution.block.clone_transactions_recovered())
         {
-            let response_tx = match resolve_seismic_call(call.clone())? {
+            let response_tx = match call {
                 SeismicCall::Transparent(_) => executed_tx,
                 SeismicCall::SignedRead(request) => {
                     let ciphertext_input = request.inner.input.input.clone().ok_or_else(|| {
@@ -515,24 +516,28 @@ where
         let validation = payload.validation;
         let return_full_transactions = payload.return_full_transactions;
         let tx_io_sk = self.tx_io_sk()?;
-        let seismic_sim_blocks: Vec<SeismicSimBlock<SeismicCallRequest>> =
-            payload.block_state_calls.clone();
 
-        // Recover EthSimBlocks from the SeismicSimulatePayload<SeismicCallRequest>
+        // Recover EthSimBlocks from the SeismicSimulatePayload<SeismicCallRequest>, resolving
+        // (and PQ-verifying) each call once and reusing it for reconstruction and encryption.
+        let mut resolved_blocks: Vec<Vec<SeismicCall>> =
+            Vec::with_capacity(payload.block_state_calls.len());
         let mut eth_simulated_blocks: Vec<
             EthSimBlock<<Eth::NetworkTypes as RpcTypes>::TransactionRequest>,
         > = Vec::with_capacity(payload.block_state_calls.len());
         for block in payload.block_state_calls {
             let SeismicSimBlock { block_overrides, state_overrides, calls } = block;
+            let mut resolved_calls = Vec::with_capacity(calls.len());
             let mut prepared_calls = Vec::with_capacity(calls.len());
 
             for call in calls {
                 let call = resolve_seismic_call(call)?;
                 let plaintext_tx_req =
                     seismic_call_to_plaintext_tx(&call, &tx_io_sk, self.eth_api.provider())?;
+                resolved_calls.push(call);
                 prepared_calls.push(plaintext_tx_req.into());
             }
 
+            resolved_blocks.push(resolved_calls);
             let prepared_block =
                 EthSimBlock { block_overrides, state_overrides, calls: prepared_calls };
 
@@ -553,13 +558,12 @@ where
         )
         .await?;
 
-        let raw_results = reconstruct_simulated_blocks(&seismic_sim_blocks, raw_results)?;
+        let raw_results = reconstruct_simulated_blocks(&resolved_blocks, raw_results)?;
 
         let mut result = Vec::with_capacity(raw_results.len());
 
         // Convert reconstructed Seismic blocks into RPC blocks.
-        for (block, execution) in seismic_sim_blocks.iter().zip(raw_results) {
-            let SeismicSimBlock::<SeismicCallRequest> { calls, .. } = block;
+        for (calls, execution) in resolved_blocks.into_iter().zip(raw_results) {
             let mut simulated_block = reth_rpc_eth_types::simulate::build_simulated_block(
                 execution.block,
                 execution.results,
@@ -570,10 +574,8 @@ where
 
             // Encrypt signed-read outputs and replace plaintext revert messages with the generic
             // form after the response block has been rebuilt with ciphertext-backed tx hashes.
-            for (call_result, call) in call_results.iter_mut().zip(calls.iter()) {
-                let SeismicCall::SignedRead(request) = resolve_seismic_call(call.clone())? else {
-                    continue
-                };
+            for (call_result, call) in call_results.iter_mut().zip(calls) {
+                let SeismicCall::SignedRead(request) = call else { continue };
 
                 // `build_simulated_block` sets a non-empty `return_data` only for
                 // `ExecutionResult::Revert` (halts always leave it empty), and derives
@@ -621,23 +623,25 @@ where
         );
 
         let tx_io_sk = self.tx_io_sk()?;
-        // Keep originals so we can encrypt return data per-call after the inner call_many.
-        let seismic_bundles = bundles.clone();
 
         // Convert each Bundle<SeismicCallRequest> into the upstream Bundle<TransactionRequest>:
-        // unsigned requests are sanitized; signed requests have their freshness validated and
-        // calldata decrypted by `seismic_call_to_plaintext_tx`.
+        // resolve (and PQ-verify) each call once, keeping the resolved calls to encrypt outputs
+        // after `call_many_raw`.
+        let mut resolved_bundles: Vec<Vec<SeismicCall>> = Vec::with_capacity(bundles.len());
         let mut prepared_bundles: Vec<Bundle<<Eth::NetworkTypes as RpcTypes>::TransactionRequest>> =
             Vec::with_capacity(bundles.len());
         for bundle in bundles {
             let Bundle { transactions, block_override } = bundle;
+            let mut resolved = Vec::with_capacity(transactions.len());
             let mut prepared = Vec::with_capacity(transactions.len());
             for call in transactions {
                 let call = resolve_seismic_call(call)?;
                 let plaintext_tx_req =
                     seismic_call_to_plaintext_tx(&call, &tx_io_sk, self.eth_api.provider())?;
+                resolved.push(call);
                 prepared.push(plaintext_tx_req.into());
             }
+            resolved_bundles.push(resolved);
             prepared_bundles.push(Bundle { transactions: prepared, block_override });
         }
 
@@ -651,13 +655,11 @@ where
         // Encrypt return data (and re-encrypt revert output) for signed-read calls so the
         // response is readable only by the signer (matches the single-call `eth_call` behavior).
         let mut result: Vec<Vec<EthCallResponse>> = Vec::with_capacity(raw_results.len());
-        for (bundle, bundle_results) in
-            seismic_bundles.iter().filter(|bundle| !bundle.transactions.is_empty()).zip(raw_results)
+        for (calls, bundle_results) in
+            resolved_bundles.into_iter().filter(|calls| !calls.is_empty()).zip(raw_results)
         {
             let mut encrypted_bundle_results = Vec::with_capacity(bundle_results.len());
-            for (call, call_result) in bundle.transactions.iter().zip(bundle_results) {
-                let call = resolve_seismic_call(call.clone())?;
-
+            for (call, call_result) in calls.into_iter().zip(bundle_results) {
                 let response = match (call, call_result) {
                     (SeismicCall::Transparent(_), Ok(value)) => {
                         EthCallResponse { value: Some(value), error: None }
@@ -969,16 +971,15 @@ mod tests {
     #![allow(clippy::unwrap_used)] // test code
 
     use super::*;
-    use alloy_seismic_evm::{
-        secp256k1::{Secp256k1, SecretKey},
-        PurposeKeys,
-    };
+    use alloy_seismic_evm::PurposeKeys;
     use reth_seismic_keys::{CanonicalRotationView, RotationEntry, RotationSchedule};
+    use seismic_crypto::pq::{Kem, TxIoKeypair, TxKem};
 
     fn test_keys(seed: u8) -> PurposeKeys {
-        let sk = SecretKey::from_byte_array(&[seed; 32]).unwrap();
-        let tx_io = secp256k1::Keypair::from_secret_key(&Secp256k1::new(), &sk);
-        PurposeKeys { tx_io, rng_ikm: seismic_crypto::RngIkm::from_bytes([seed; 64]) }
+        PurposeKeys {
+            tx_io: TxIoKeypair::from_seed(&[seed; 64]),
+            rng_ikm: seismic_crypto::RngIkm::from_bytes([seed; 64]),
+        }
     }
 
     #[test]
@@ -1003,17 +1004,6 @@ mod tests {
             head_number: 100,
             schedule: before_activation.schedule.clone(),
         };
-        let client_sk = test_keys(3).tx_io.secret_key();
-        let elements = TxSeismicElements {
-            encryption_pubkey: client_sk.public_key(&Secp256k1::new()),
-            signed_read: true,
-            expires_at_block: 200,
-            ..Default::default()
-        };
-        let request: SeismicTransactionRequest =
-            TxSeismic { seismic_elements: elements, ..Default::default() }.into();
-        let request = request.from(Address::ZERO);
-        let metadata = request.metadata(Address::ZERO).unwrap();
         let plaintext = Bytes::from_static(b"private revert data");
 
         // Forward activation and a reorg back to the outgoing epoch must both
@@ -1024,17 +1014,29 @@ mod tests {
         ] {
             keyring.replace_canonical_view(start);
             let request_key = api.tx_io_sk().unwrap();
-            let request_pk = request_key.public_key(&Secp256k1::new());
+            let request_pk = keyring.current().unwrap().1.tx_io.public_key().to_vec();
+            let (encapsulated_key, shared_secret) =
+                TxSeismicElements::encapsulate(&request_pk).unwrap();
+            let elements = TxSeismicElements {
+                encapsulated_key,
+                signed_read: true,
+                expires_at_block: 200,
+                ..Default::default()
+            };
+            let request: SeismicTransactionRequest =
+                TxSeismic { seismic_elements: elements.clone(), ..Default::default() }.into();
+            let request = request.from(Address::ZERO);
+            let metadata = request.metadata(Address::ZERO).unwrap();
             let ciphertext =
-                elements.client_encrypt(&plaintext, &request_pk, &client_sk, &metadata).unwrap();
+                elements.client_encrypt(&plaintext, &shared_secret, &metadata).unwrap();
             assert_eq!(
                 metadata.decrypt_request(&request_key, &ciphertext).unwrap(),
                 plaintext.as_ref()
             );
 
             keyring.replace_canonical_view(end);
-            let current_pk = api.tx_io_sk().unwrap().public_key(&Secp256k1::new());
-            assert_ne!(request_pk, current_pk);
+            let current_key = api.tx_io_sk().unwrap();
+            assert_ne!(request_pk, keyring.current().unwrap().1.tx_io.public_key());
             let error = EthApiError::InvalidTransaction(RpcInvalidTransactionError::Revert(
                 RevertError::new(plaintext.clone()),
             ));
@@ -1047,10 +1049,13 @@ mod tests {
                 _ => panic!("expected a revert error"),
             };
             assert_eq!(
-                elements.client_decrypt(&output, &request_pk, &client_sk, &metadata).unwrap(),
+                elements.client_decrypt(&output, &shared_secret, &metadata).unwrap(),
                 plaintext
             );
-            assert!(elements.client_decrypt(&output, &current_pk, &client_sk, &metadata).is_err());
+            // The secret the current key derives from the same ciphertext does not open it.
+            let current_secret =
+                TxKem::decapsulate(&current_key, &elements.encapsulated_key).unwrap();
+            assert!(elements.client_decrypt(&output, &current_secret, &metadata).is_err());
         }
     }
 
@@ -1061,7 +1066,7 @@ mod tests {
         let info = key_epoch_info(&keyring).unwrap();
         assert_eq!(info.current_epoch, 0);
         assert_eq!(info.activation_block, 0);
-        assert_eq!(info.tee_public_key, test_keys(1).tx_io.public_key());
+        assert_eq!(info.tee_public_key.as_ref(), test_keys(1).tx_io.public_key());
         assert_eq!(info.pending_rotation, None);
     }
 
@@ -1094,7 +1099,10 @@ mod tests {
         let info = key_epoch_info(&keyring).unwrap();
         assert_eq!(info.current_epoch, 0);
         let pending = info.pending_rotation.unwrap();
-        assert_eq!(pending.tee_public_key, Some(test_keys(2).tx_io.public_key()));
+        assert_eq!(
+            pending.tee_public_key,
+            Some(Bytes::copy_from_slice(test_keys(2).tx_io.public_key()))
+        );
 
         // Past activation the rotation is current, not pending.
         keyring.replace_canonical_view(CanonicalRotationView {
@@ -1105,7 +1113,7 @@ mod tests {
         let info = key_epoch_info(&keyring).unwrap();
         assert_eq!(info.current_epoch, 1);
         assert_eq!(info.activation_block, 100);
-        assert_eq!(info.tee_public_key, test_keys(2).tx_io.public_key());
+        assert_eq!(info.tee_public_key.as_ref(), test_keys(2).tx_io.public_key());
         assert_eq!(info.pending_rotation, None);
 
         // A lower replacement head removes the orphaned rotation, not its keys.
@@ -1118,7 +1126,7 @@ mod tests {
         assert_eq!(info.current_epoch, 0);
         assert_eq!(info.activation_block, 0);
         assert_eq!(info.pending_rotation, None);
-        assert_eq!(info.tee_public_key, test_keys(1).tx_io.public_key());
+        assert_eq!(info.tee_public_key.as_ref(), test_keys(1).tx_io.public_key());
         assert!(keyring.keys_for_epoch(1).is_some());
     }
 }

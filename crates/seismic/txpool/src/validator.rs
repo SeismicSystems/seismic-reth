@@ -17,8 +17,9 @@ use reth_transaction_pool::{
     EthPoolTransaction, EthTransactionValidator, TransactionOrigin,
 };
 use seismic_alloy_consensus::{SeismicTxType, SeismicTypedTransaction, TxSeismicElements};
-use seismic_revm::gas_token_registry::{
-    aggregate_balance, select_payment, GasPayment, RegistryError,
+use seismic_revm::{
+    gas_token_registry::{aggregate_balance, select_payment, GasPayment, RegistryError},
+    handler::TX_SIGNATURE_GAS,
 };
 use std::{
     fmt,
@@ -60,10 +61,13 @@ where
     /// Pre-populates the recent block hash cache from the client so that validation
     /// works immediately without a cold-start fallback.
     pub fn new(inner: EthTransactionValidator<Client, T>) -> Self {
-        // Seismic execution ignores access lists, including their intrinsic gas.
+        // Seismic execution ignores access lists, including their intrinsic gas, and charges
+        // every transaction for the public key and signature it carries.
         // Configure this here so every Seismic validator uses the same policy,
-        // while standalone Ethereum validators retain EIP-2930 charging.
-        let inner = inner.with_access_list_gas_charging(false);
+        // while standalone Ethereum validators retain Ethereum's intrinsic gas.
+        let inner = inner
+            .with_access_list_gas_charging(false)
+            .with_additional_intrinsic_gas(TX_SIGNATURE_GAS);
         let mut cache = RecentBlockCache::default();
 
         // Populate cache from the current canonical chain
@@ -334,7 +338,7 @@ mod tests {
         eip2718::Encodable2718,
         eip2930::{AccessList, AccessListItem},
     };
-    use alloy_primitives::{Address, Bytes, FlaggedStorage, Signature, TxKind, B256, U256};
+    use alloy_primitives::{Address, Bytes, FlaggedStorage, TxKind, B256, U256};
     use reth_provider::test_utils::{ExtendedAccount, MockEthProvider};
     use reth_seismic_chainspec::SEISMIC_MAINNET;
     use reth_transaction_pool::{
@@ -343,16 +347,19 @@ mod tests {
     };
     use revm::{
         context::{result::InvalidTransaction, TxEnv},
-        handler::validation::validate_initial_tx_gas,
         primitives::hardfork::SpecId,
     };
-    use seismic_revm::gas_token_registry::{
-        balance_storage_key, token_metadata_slot, GAS_TOKEN_REGISTRY, TOKEN_COUNT_SLOT,
+    use seismic_alloy_consensus::PqSignature;
+    use seismic_revm::{
+        gas_token_registry::{
+            balance_storage_key, token_metadata_slot, GAS_TOKEN_REGISTRY, TOKEN_COUNT_SLOT,
+        },
+        handler::validate_initial_tx_gas,
     };
 
-    const GAS_LIMIT: u64 = 100_000;
+    const GAS_LIMIT: u64 = 200_000;
     const GAS_PRICE: u128 = 10_000_000_000; // 10 gwei
-    /// Maximum gas cost of the test transaction: `GAS_LIMIT * GAS_PRICE` = 10^15 wei.
+    /// Maximum gas cost of the test transaction: `GAS_LIMIT * GAS_PRICE` = 2 * 10^15 wei.
     const GAS_COST: u128 = GAS_LIMIT as u128 * GAS_PRICE;
     /// Raw 6-decimal USDC amount that scales to exactly [`GAS_COST`] (scaling is 10^12).
     const USDC_RAW_GAS_COST: u128 = GAS_COST / 1_000_000_000_000;
@@ -427,7 +434,7 @@ mod tests {
         };
         // The validator never recovers the signer (it trusts `Recovered`), so a
         // dummy signature is sufficient.
-        let signature = Signature::new(U256::from(1), U256::from(1), false);
+        let signature = PqSignature::default();
         let signed: SeismicTransactionSigned =
             SignableTransaction::into_signed(tx, signature).into();
         let recovered = Recovered::new_unchecked(signed, sender);
@@ -484,15 +491,16 @@ mod tests {
         client.add_account(sender, ExtendedAccount::new(0, U256::from(ONE_ETH)));
         let eth_validator = EthTransactionValidatorBuilder::new(client)
             .disable_balance_check()
-            .build(InMemoryBlobStore::default());
+            .build(InMemoryBlobStore::default())
+            .with_additional_intrinsic_gas(TX_SIGNATURE_GAS);
         // As in the affordability tests, recovery is outside this validator.
-        let signature = Signature::new(U256::from(1), U256::from(1), false);
+        let signature = PqSignature::default();
         let signed: SeismicTransactionSigned = tx.into_signed(signature).into();
         let recovered = Recovered::new_unchecked(signed, sender);
         let encoded_length = recovered.encode_2718_len();
         let pooled: SeismicPooledTransaction =
             SeismicPooledTransaction::new(recovered, encoded_length);
-        // At these limits, Ethereum accepts only the empty-list 21,000-gas control.
+        // At these limits, Ethereum's access-list charging accepts only the empty-list control.
         let eth_outcome =
             eth_validator.validate_transaction(TransactionOrigin::External, pooled.clone()).await;
         if execution_tx.access_list.is_empty() && should_accept {
@@ -525,8 +533,14 @@ mod tests {
 
     #[tokio::test]
     async fn access_list_intrinsic_gas_parity_empty_list() {
-        for gas_limit in [20_999, 21_000] {
-            assert_access_list_intrinsic_gas_parity(AccessList::default(), gas_limit, 21_000).await;
+        let intrinsic_gas = 21_000 + TX_SIGNATURE_GAS;
+        for gas_limit in [intrinsic_gas - 1, intrinsic_gas] {
+            assert_access_list_intrinsic_gas_parity(
+                AccessList::default(),
+                gas_limit,
+                intrinsic_gas,
+            )
+            .await;
         }
     }
 
@@ -536,8 +550,10 @@ mod tests {
             address: Address::with_last_byte(0x43),
             storage_keys: vec![B256::ZERO],
         }]);
-        for gas_limit in [20_999, 21_000] {
-            assert_access_list_intrinsic_gas_parity(access_list.clone(), gas_limit, 21_000).await;
+        let intrinsic_gas = 21_000 + TX_SIGNATURE_GAS;
+        for gas_limit in [intrinsic_gas - 1, intrinsic_gas] {
+            assert_access_list_intrinsic_gas_parity(access_list.clone(), gas_limit, intrinsic_gas)
+                .await;
         }
     }
 
