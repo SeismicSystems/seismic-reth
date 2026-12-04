@@ -345,3 +345,49 @@ async fn test_ops_fails_closed_when_current_block_unavailable() {
         "broken provider must produce 503, not silently authorize"
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_ops_rejects_unknown_method_and_oversized_signature_before_verify() {
+    reth_tracing::init_test_tracing();
+    let admin = random_signer();
+    let (handle, _, _) = launch_ops_with_admin(admin.address()).await;
+    let url = handle.http_url();
+
+    // Unknown method is rejected before requiring or verifying X-Signature.
+    let unknown_body = serde_json::json!({
+        "jsonrpc": "2.0",
+        "method": "ops_unknownMethod",
+        "params": [],
+        "id": 1
+    })
+    .to_string();
+    let resp = reqwest::Client::new()
+        .post(&url)
+        .header("Content-Type", "application/json")
+        .body(unknown_body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), reqwest::StatusCode::BAD_REQUEST);
+    let text = resp.text().await.unwrap();
+    assert!(text.contains("Unknown or unsupported ops method"), "{text}");
+
+    // Oversized X-Signature is rejected as 400 Bad Request before decoding or verifying.
+    let read_body = get_storage_request(CONTRACT_ADDRESS, STORAGE_SLOT, 2);
+    let oversized_sig = alloy_primitives::hex::encode(vec![
+        0xab;
+        PqSignature::PUBLIC_KEY_LEN +
+            PqSignature::SIGNATURE_LEN +
+            1
+    ]);
+    let resp = reqwest::Client::new()
+        .post(&url)
+        .header("Content-Type", "application/json")
+        .header("X-Signature", oversized_sig)
+        .header("X-Nonce", "0")
+        .body(read_body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), reqwest::StatusCode::BAD_REQUEST);
+}
