@@ -1,0 +1,70 @@
+# Seismic prelaunch post-quantum execution audit
+
+## Dual-signature (`pqc-opt`) update
+
+The `pqc-opt` stack extends the post-quantum execution stack below so Seismic supports **both ECDSA (secp256k1) and ML-DSA-65** natively, with **ML-DSA-65 as the default** in Seismic SDKs and **Ethereum-compatible JSON-RPC responses by default**:
+
+| Area | `pqc-opt` behavior |
+| --- | --- |
+| Signature container & wire format | `SeismicSignature::{Ecdsa(Signature), MlDsa65(PqSignature)}`. ECDSA uses standard Ethereum trailing `[v/y_parity, r, s]` across all 6 transaction types (`Legacy`, `EIP-2930`, `EIP-1559`, `EIP-4844`, `EIP-7702`, `Seismic 0x4A`). ML-DSA-65 uses tagged `[0x01, public_key, signature]` (`ML_DSA_65_SCHEME_ID = 0x01`) on `EIP-2930`, `EIP-1559`, and `Seismic 0x4A` (with empty `authorization_list`). Both ECDSA and ML-DSA-65 `0x4A` transactions use ML-KEM-768 calldata encryption. |
+| Per-transaction signature gas | `SeismicSignature::intrinsic_gas()` returns `0` for ECDSA and `84_176` (`ML_DSA_65_SIGNATURE_GAS`) for ML-DSA-65. `SeismicTransaction::signature_gas` carries this per-tx charge into `revm`, and `EthPoolTransaction::additional_intrinsic_gas()` carries it into txpool admission. Plain ECDSA transfers require `21,000` gas; plain ML-DSA-65 transfers require `105,176` gas. |
+| Ethereum-compatible JSON-RPC default | `eth_getBlockByHash`, `eth_getBlockByNumber`, `eth_getTransactionByHash`, `eth_getTransactionByBlockHashAndIndex`, and `eth_getTransactionByBlockNumberAndIndex` accept an optional trailing `include_pq_signatures: Option<bool>` (default `false`). When omitted or `false`, ML-DSA-65 transactions redact PQ fields via `SeismicTxEnvelope::into_eth_compat()` — preserving the exact canonical `hash` and `from` while emitting only standard `{ r: "0x0", s: "0x0", v: "0x0", yParity: "0x0" }`. Passing `true` includes `{ signatureScheme: "ml-dsa-65", publicKey, signature }`. |
+| RPC simulations & gas estimation | Unsigned `eth_call` / `eth_estimateGas` simulations use `SeismicSignature::dummy_ecdsa()` (`0` extra signature gas) so MetaMask, Foundry, and standard Ethereum wallets receive standard `21,000` gas estimates. Signed PQ reads and estimates carry `MlDsa65` (`84_176` extra signature gas); signed ECDSA reads carry `0` extra signature gas. |
+| Storage codecs (MDBX) | `Compact` for `SeismicSignature` prefixes a 1-byte scheme tag (`0x00` + 64-byte compact ECDSA with parity in `sig_bit`; `0x01` + length-prefixed ML-DSA-65 public key and signature with `sig_bit = 0`). `try_from_compact` rejects unknown tags or invalid widths as `DatabaseError::Decode`. |
+| Dev genesis | `dev.json` and `dev_no_contracts.json` pre-fund both the 20 PQ dev accounts (retaining `0x477ab7ff4f9935af0efb95ed25ddb0fdc8227d2d` as a token-only holder in `dev.json`) and the first 10 standard Anvil/Foundry ECDSA dev accounts. |
+| Ops HTTP authentication | Ops HTTP authentication (`X-Signature`) remains **ML-DSA-65 only** (`public_key ‖ signature`, 10,522 hex chars), enforcing exact hex width and method allow-listing before decoding or signature verification. |
+| Cross-language wire vectors | `crates/seismic/primitives/testdata/pq-vectors.json` verifies all 5 Rust↔TypeScript vectors: `shieldedWrite` (PQ `0x4A`), `signedRead` (PQ `0x4A`), `pqEip1559` (PQ `0x02`), `ecdsaShieldedWrite` (ECDSA `0x4A` + ML-KEM-768), and `ecdsaEip1559` (ECDSA `0x02`). |
+
+## Follow-up on `cdai__pqc-codex`
+
+The findings below describe the original `cdai__pqc` commits. The follow-up branches make these changes.
+
+| Original finding | Resolution |
+| --- | --- |
+| Founding and key derivation | The CLI carries the complete attested KEM key and tests encapsulation before pinning it. The custodian and reth use the versioned `tx-io-kem-v1` derivation purpose. A ceremony that used the earlier derivation needs a new harvest and manifest. |
+| Trusted RPCs and rotation | The launch SDKs trust the configured RPC for the TEE public key. The client documentation calls out recreating the client after rotation. |
+| Admission and execution gas | Both use the original signed input, including its ciphertext, for intrinsic gas and the Prague floor. The EVM executes the decrypted input. Both SDKs reserve execution gas above the final ciphertext's intrinsic charge. |
+| Signatures and read ingress | Raw and typed SDK signing use the node's digest for each message version. The parser validates the fields and only exposes a sender after verification. Native recovery and wallet signing enforce the supported types. The typed signed-read limit includes the key, signature and envelope overhead. Single-transaction raw RPC requires complete consumption. |
+| Rust provider | The wallet estimates transparent writes with a signed, call-only Seismic request carrying the actual sender and value. Empty-input reads receive the client’s response key and freshness metadata. EIP-2930 access lists survive transparent transaction signing. The Seismic pool and EVM deliberately ignore them for charging and warming. |
+| Storage and secrets | DB reads use a fallible Compact entry point and reject corrupt PQ widths. The infallible Compact trait method remains available for trusted bytes. Transient IPC frames and the expanded KEM private-key output have zeroizing owners. The production deterministic encapsulation FFI was removed. |
+| Nonce and precompile | Both SDK paths encode the AEAD nonce as a minimal RLP integer and retain the fixed-width GCM IV. Precompile `0x6B` returns a zero word for malformed input at the normal flat cost. |
+
+The precompile price and throughput estimates remain provisional. Hardware attestation and multi-validator consensus need separate validation.
+
+## Original audit
+
+The native transaction path verifies a PQ signature before accepting the sender from a network peer, raw transaction, or Engine payload. The founding CLI cannot assemble a network using the resulting KEM key. Shielded gas accounting and the SDK's interpretation of version-2 signatures also need correction. These commits change execution-layer accounts and calldata encryption. Summit still authenticates consensus with classical keys.
+
+## Findings affecting launch
+
+1. **High, founding is blocked.** The enclave harvest returns a 1,184-byte candidate key. In the seismic monorepo, `tee/cli/network/src/assemble.rs:510` decodes the harvested hex into `[u8; 33]` and returns an error. `AssembleInputs` and `tee/cli/common/src/founding.rs:242` also require that array. The dev node uses built-in keys and skips this ceremony. Carry the full key through harvest, assembly and admission, and test the CLI with an actual PQ harvest. The enclave manifest and candidate-file readers now accept arbitrary byte lengths, including empty keys. Validate the expected key format at the live founding boundary so an unusable key cannot become a manifest pin. Historical quote verification can preserve its original transcript.
+
+2. **High if a root and epoch are reused, cross-scheme key reuse.** In enclave's `crates/custodian/src/custodian.rs:97`, the HKDF salt, root, purpose and epoch are identical to those on the base branch. Extending the output from 32 to 64 bytes preserves all 32 old bytes. The former secp256k1 private key is therefore the KEM key-generation input `d`. In ML-KEM, the other half, `z`, is used for implicit rejection. Knowledge of `d` compromises confidentiality for valid encapsulations from that epoch. A fresh mainnet root with no classical derivation avoids that history. Give the KEM its own versioned purpose before establishing pins, including in reth's dev derivation. [HKDF-Expand](https://www.rfc-editor.org/rfc/rfc5869.html#section-2.3) and [FIPS 203](https://csrc.nist.gov/pubs/fips/203/final).
+
+3. **High for an untrusted RPC endpoint, client key authentication is outside the default flow.** In seismic-viem's `src/client.ts:257` the wallet encapsulates directly to the result of `getTeePublicKey`. Alloy's signed-provider builder also auto-fetches that key. A party controlling the RPC response can supply a valid KEM key it owns and read the resulting calldata. Quote generation in the enclave does not authenticate this fetch by itself. The returned key also stays cached for the client lifetime. After rotation, new writes can be included and charged as decryption failures. State the trusted-RPC assumption for the current SDKs or bind the client to a verified network, epoch and key before encryption. Refresh the encapsulation when the epoch changes. The Rust builder already provides a path for a caller-supplied key.
+
+4. **Medium, the pool and EVM charge different calldata on shielded writes.** Both add exactly 84,176 gas to the intrinsic amount and floor for ML-DSA-65 transactions (and 0 for ECDSA transactions). Reth `crates/transaction-pool/src/validate/eth.rs` counts the submitted ciphertext, including the GCM tag. In seismic-evm `crates/seismic-evm/src/block/mod.rs`, successful decryption replaces the input before revm computes both amounts unless `wire_input` is preserved. Preserve `wire_input` through shielded execution so admission and execution count the same signed wire calldata, and test floor-dominated inputs and failed decryption.
+
+5. **Medium, the public TypeScript signer and parser disagree with the node for EIP-712.** In seismic-viem `src/accounts/pqAccount.ts`, both parsing and direct transaction signing always hashed the unsigned RLP. Rust's `TxSeismic::signature_hash` selects EIP-712 for message version 2 and above. Share the digest selection and return an authenticated sender only on successful verification.
+
+6. **Medium, the fixed-width signature contract differs by ingress.** RLP checks both lengths. Serde constructs `PqSignature` directly from two byte strings. `MlDsa65::verify` must enforce exact public-key and signature lengths before delegating to AWS-LC so alternative encodings (e.g., RFC 5280) cannot slip through non-RLP paths. On the typed-data signed-read path, bound variable fields and total encoded envelope length before hashing or verifying signatures.
+
+7. **Medium, Rust RPC gas estimation can change the call being estimated.** Sending plain transactions unsigned clears sender and value on Seismic RPC requests. For a wallet-backed request, use a signed, call-only estimate carrying the actual sender and value.
+
+8. **Medium, empty-input Rust signed reads can use the wrong response key.** Fill the real signed-read metadata (encapsulated key and freshness) even when there is no request body to encrypt so nonempty return data decrypts under the same shared secret.
+
+## Wire, storage and secret handling
+
+- **Supported types and signature schemes.** On wire decode and ingress, `supports_signature(&tx, &sig)` admits all 6 transaction types (`Legacy`, `EIP-2930`, `EIP-1559`, `EIP-4844`, `EIP-7702`, `Seismic 0x4A`) for ECDSA and admits `EIP-2930`, `EIP-1559`, and `Seismic 0x4A` (with empty `authorization_list`) for ML-DSA-65. Signed reads remain gated by RPC context.
+- **Trailing bytes rejected at single-transaction raw RPC ingress.** Single-transaction raw RPC (`eth_sendRawTransaction` and raw signed reads) requires complete buffer consumption so a client hashing the supplied bytes cannot disagree with the node's decoded transaction hash.
+- **Fallible Compact decoding.** MDBX reads use `try_from_compact`, rejecting invalid scheme tags, truncated prefixes, and wrong signature widths as `DatabaseError::Decode` without silently substituting defaults.
+- **FFI ownership and secret erasure.** Transient IPC frames, expanded KEM private keys, and shared secrets use zeroizing owners. Deterministic encapsulation is restricted to test/vector tooling.
+- **Canonical AES nonce encoding.** Both Rust and TypeScript encode the AEAD nonce as a minimal RLP integer in AAD while retaining the fixed 12-byte GCM IV.
+
+## Protocol and audit surface
+
+- ML-DSA-65 transaction signing uses pure ML-DSA over the 32-byte chain signing digest, with hedged signing and an empty context ([FIPS 204](https://csrc.nist.gov/pubs/fips/204/final)). Re-signing identical fields can change the transaction hash; persist signed bytes for rebroadcast.
+- Summit finality, peer identity, and Intel attestation retain their classical trust assumptions. In particular, the enclave-to-enclave handshake wraps the root under classical ECDH. Describe the PQ guarantee accurately at the execution-account and user-to-node calldata channel level.
+- The dev governance address is `0xbe4E8867456Df63A917746fA59246636095791Ff`. The pinned dev-genesis hash test passes.
+- Precompile `0x6B` checks the 12,000-gas budget and returns a 32-byte word (`1` for valid, `0` for invalid signature or malformed input; insufficient gas fails the call).
+- The `84,176` surcharge prices ML-DSA-65 signature bytes (`16` gas/byte) even on failure paths that reach execution. Reth's default 128 KiB pool limit counts the whole envelope. The hex ops signature alone occupies 10,522 characters, so ops ingress proxies must accommodate a header larger than 8 KiB (at least 16 KiB).
