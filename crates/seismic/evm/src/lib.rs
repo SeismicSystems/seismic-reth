@@ -398,7 +398,7 @@ mod tests {
         primitives::Log,
         state::AccountInfo,
     };
-    use seismic_revm::transaction::abstraction::SeismicTransaction;
+    use seismic_revm::{handler::TX_SIGNATURE_GAS, transaction::abstraction::SeismicTransaction};
     use std::sync::Arc;
 
     fn test_evm_config() -> SeismicEvmConfig {
@@ -1246,7 +1246,7 @@ mod tests {
                             evm.transact_system_call(caller, contract, Default::default())
                         } else {
                             let mut tx = transfer_tx(caller, Some(env.cfg_env.chain_id));
-                            tx.base.gas_limit = 100_000;
+                            tx.base.gas_limit = 100_000 + TX_SIGNATURE_GAS;
                             tx.base.gas_price = u128::from(env.block_env.basefee);
                             evm.transact(tx)
                         }
@@ -1305,8 +1305,10 @@ mod tests {
             },
             tx_hash: Default::default(),
             decryption_failed: false,
+            wire_input: None,
             signed_read: false,
             gas_payment: seismic_revm::GasPayment::Auto,
+            signature_gas: 0,
         }
     }
 
@@ -1367,6 +1369,45 @@ mod tests {
                 result.is_ok(),
                 "legitimate transaction (chain_id={tx_chain_id:?}) must execute, got: {result:?}"
             );
+        }
+    }
+
+    #[test]
+    fn ecdsa_and_pq_signature_gas_enforcement() {
+        let evm_config = test_evm_config();
+        let chain_id = SEISMIC_MAINNET.chain().id();
+
+        for (sig_gas, expected_min) in
+            [(0u64, 21_000u64), (TX_SIGNATURE_GAS, 21_000 + TX_SIGNATURE_GAS)]
+        {
+            // One gas short must fail intrinsic gas validation.
+            let mut db = CacheDB::<EmptyDBTyped<ProviderError>>::default();
+            let caller = funded_caller(&mut db);
+            let mut evm = evm_config.evm_with_env(db, evm_config.evm_env(&exec_header()));
+            let mut tx = transfer_tx(caller, Some(chain_id));
+            tx.signature_gas = sig_gas;
+            tx.base.gas_limit = expected_min - 1;
+            let res = evm.transact(tx);
+            assert!(
+                matches!(
+                    res,
+                    Err(EVMError::Transaction(
+                        InvalidTransaction::CallGasCostMoreThanGasLimit { .. }
+                    ))
+                ),
+                "sig_gas={sig_gas}: expected gas limit rejection, got {res:?}"
+            );
+
+            // Exact minimum gas must succeed.
+            let mut db = CacheDB::<EmptyDBTyped<ProviderError>>::default();
+            let caller = funded_caller(&mut db);
+            let mut evm = evm_config.evm_with_env(db, evm_config.evm_env(&exec_header()));
+            let mut tx = transfer_tx(caller, Some(chain_id));
+            tx.signature_gas = sig_gas;
+            tx.base.gas_limit = expected_min;
+            let res = evm.transact(tx).expect("exact minimum gas must succeed");
+            assert!(res.result.is_success());
+            assert_eq!(res.result.gas_used(), expected_min);
         }
     }
 }

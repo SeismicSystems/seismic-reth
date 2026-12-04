@@ -2,9 +2,9 @@
 //! locally from the well-known keys when running without a TEE.
 use std::{path::Path, time::Duration};
 
-use alloy_seismic_evm::{secp256k1, PurposeKeys};
+use alloy_seismic_evm::PurposeKeys;
 use reth_node_core::args::{PurposeKeysArgs, PurposeKeysSource};
-use seismic_crypto::RngIkm;
+use seismic_crypto::{pq::TxIoKeypair, RngIkm};
 use seismic_custodian_ipc::{CustodianClient, RngIkmBytes, TxIoSecretKeyBytes};
 use tracing::{info, warn};
 
@@ -39,49 +39,25 @@ pub fn well_known_purpose_keys_at(epoch: u64) -> eyre::Result<PurposeKeys> {
     if epoch == 0 {
         return Ok(PurposeKeys::well_known());
     }
-    let tx_io_sk = derive_dev_tx_io_sk(epoch)?;
-    let rng_ikm = RngIkm::from_bytes(derive_dev_purpose_bytes::<{ RngIkm::LEN }>(
-        "rng-precompile",
+    let tx_io = TxIoKeypair::from_seed(&derive_dev_purpose_bytes(
+        seismic_crypto::pq::TX_IO_KEM_PURPOSE,
         epoch,
-        0,
     )?);
-    Ok(PurposeKeys {
-        tx_io: secp256k1::Keypair::from_secret_key(&secp256k1::Secp256k1::new(), &tx_io_sk),
-        rng_ikm,
-    })
+    let rng_ikm =
+        RngIkm::from_bytes(derive_dev_purpose_bytes::<{ RngIkm::LEN }>("rng-precompile", epoch)?);
+    Ok(PurposeKeys { tx_io, rng_ikm })
 }
 
 /// HKDF-SHA256 expansion mirroring the custodian's derivation:
-/// `info = "seismic-purpose-{label}" || epoch_be` (plus a retry counter byte when
-/// nonzero, used only for the negligible invalid-scalar case below).
-fn derive_dev_purpose_bytes<const N: usize>(
-    label: &str,
-    epoch: u64,
-    counter: u8,
-) -> eyre::Result<[u8; N]> {
+/// `info = "seismic-purpose-{label}" || epoch_be`.
+fn derive_dev_purpose_bytes<const N: usize>(label: &str, epoch: u64) -> eyre::Result<[u8; N]> {
     let hk = hkdf::Hkdf::<sha2::Sha256>::new(Some(PURPOSE_DERIVE_SALT), &DEV_WELL_KNOWN_ROOT);
     let mut info = format!("seismic-purpose-{label}").into_bytes();
     info.extend_from_slice(&epoch.to_be_bytes());
-    if counter > 0 {
-        info.push(counter);
-    }
     let mut out = [0u8; N];
     hk.expand(&info, &mut out)
         .map_err(|e| eyre::eyre!("hkdf expand for {label} at epoch {epoch}: {e}"))?;
     Ok(out)
-}
-
-/// Derives the dev tx-io secret key for `epoch`. A 32-byte expansion is an invalid
-/// secp256k1 scalar with negligible probability; the counter loop keeps the function
-/// total without a panic path.
-fn derive_dev_tx_io_sk(epoch: u64) -> eyre::Result<secp256k1::SecretKey> {
-    for counter in 0..=u8::MAX {
-        let bytes = derive_dev_purpose_bytes::<32>("tx-io", epoch, counter)?;
-        if let Ok(sk) = secp256k1::SecretKey::from_byte_array(&bytes) {
-            return Ok(sk);
-        }
-    }
-    Err(eyre::eyre!("no valid tx-io scalar for epoch {epoch} in 256 derivation attempts"))
 }
 
 /// Fetch the boot (epoch-0) purpose keys: built locally with
@@ -171,15 +147,14 @@ async fn fetch_keys_from_custodian(
 }
 
 /// Decode the custodian's raw key bytes into the typed purpose-key bundle. The custodian
-/// serves only the tx-io secret key; the public key is derived from it here, so the node
-/// can never advertise a public key whose traffic it cannot decrypt.
+/// serves only the seed of the tx-io key pair; both halves are derived from it here, so the
+/// node can never advertise a public key whose traffic it cannot decrypt.
 fn purpose_keys_from_custodian_bytes(
     tx_io: &TxIoSecretKeyBytes,
     rng: &RngIkmBytes,
 ) -> eyre::Result<PurposeKeys> {
-    let tx_io_sk = secp256k1::SecretKey::from_byte_array(&tx_io.sk)?;
     Ok(PurposeKeys {
-        tx_io: secp256k1::Keypair::from_secret_key(&secp256k1::Secp256k1::new(), &tx_io_sk),
+        tx_io: TxIoKeypair::from_seed(&tx_io.sk),
         rng_ikm: RngIkm::from_bytes(rng.ikm),
     })
 }
@@ -234,10 +209,9 @@ mod tests {
     /// custodian serves the well-known key material.
     #[test]
     fn custodian_bytes_decode_to_purpose_keys() {
-        use seismic_crypto::{well_known_rng_ikm, well_known_tx_io_keypair};
+        use seismic_crypto::well_known_rng_ikm;
 
-        let tx_io =
-            TxIoSecretKeyBytes { sk: well_known_tx_io_keypair().secret_key().secret_bytes() };
+        let tx_io = TxIoSecretKeyBytes { sk: seismic_crypto::pq::WELL_KNOWN_TX_IO_SEED };
         let rng = RngIkmBytes { ikm: *well_known_rng_ikm().as_bytes() };
 
         let keys = purpose_keys_from_custodian_bytes(&tx_io, &rng).expect("decode purpose keys");
