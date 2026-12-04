@@ -324,6 +324,7 @@ impl ToTxCompact for SeismicTxEnvelope {
 }
 
 impl FromTxCompact for SeismicTxEnvelope {
+    type Signature = Signature;
     type TxType = SeismicTxType;
 
     fn from_tx_compact(buf: &[u8], tx_type: SeismicTxType, signature: Signature) -> (Self, &[u8]) {
@@ -363,15 +364,15 @@ impl FromTxCompact for SeismicTxEnvelope {
 }
 
 impl Envelope for SeismicTxEnvelope {
-    fn signature(&self) -> &Signature {
-        match self {
+    fn signature(&self) -> alloc::borrow::Cow<'_, Signature> {
+        alloc::borrow::Cow::Borrowed(match self {
             Self::Legacy(tx) => tx.signature(),
             Self::Eip2930(tx) => tx.signature(),
             Self::Eip1559(tx) => tx.signature(),
             Self::Eip4844(tx) => tx.signature(),
             Self::Eip7702(tx) => tx.signature(),
             Self::Seismic(tx) => tx.signature(),
-        }
+        })
     }
 
     fn tx_type(&self) -> Self::TxType {

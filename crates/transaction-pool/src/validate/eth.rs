@@ -92,6 +92,8 @@ pub struct EthTransactionValidator<Client, T> {
     disable_balance_check: bool,
     /// Whether intrinsic gas includes EIP-2930 access-list charges.
     charge_access_list_gas: bool,
+    /// Intrinsic gas every transaction pays on top of Ethereum's.
+    additional_intrinsic_gas: u64,
     /// Marker for the transaction type
     _marker: PhantomData<T>,
     /// Metrics for tsx pool validation
@@ -178,6 +180,15 @@ impl<Client, Tx> EthTransactionValidator<Client, Tx> {
     /// intrinsic-gas checks.
     pub const fn with_access_list_gas_charging(mut self, enabled: bool) -> Self {
         self.charge_access_list_gas = enabled;
+        self
+    }
+
+    /// Configures intrinsic gas that every transaction pays on top of Ethereum's.
+    ///
+    /// Zero by default. Chains whose execution charges more than Ethereum's intrinsic gas set
+    /// this so the pool rejects what execution would reject.
+    pub const fn with_additional_intrinsic_gas(mut self, gas: u64) -> Self {
+        self.additional_intrinsic_gas = gas;
         self
     }
 
@@ -466,6 +477,7 @@ where
             &transaction,
             &self.fork_tracker,
             self.charge_access_list_gas,
+            self.additional_intrinsic_gas,
         ) {
             return Err(TransactionValidationOutcome::Invalid(transaction, err))
         }
@@ -1119,6 +1131,7 @@ impl<Client> EthTransactionValidatorBuilder<Client> {
             max_tx_gas_limit,
             disable_balance_check,
             charge_access_list_gas: true,
+            additional_intrinsic_gas: 0,
             _marker: Default::default(),
             validation_metrics: TxPoolValidationMetrics::default(),
         }
@@ -1216,14 +1229,16 @@ pub fn ensure_intrinsic_gas<T: EthPoolTransaction>(
     transaction: &T,
     fork_tracker: &ForkTracker,
 ) -> Result<(), InvalidPoolTransactionError> {
-    ensure_intrinsic_gas_with_access_list(transaction, fork_tracker, true)
+    ensure_intrinsic_gas_with_access_list(transaction, fork_tracker, true, 0)
 }
 
-/// Checks intrinsic gas with optional EIP-2930 access-list charges.
+/// Checks intrinsic gas with optional EIP-2930 access-list charges, and `additional_gas` on top
+/// of both the intrinsic gas and the calldata floor.
 fn ensure_intrinsic_gas_with_access_list<T: EthPoolTransaction>(
     transaction: &T,
     fork_tracker: &ForkTracker,
     charge_access_list_gas: bool,
+    additional_gas: u64,
 ) -> Result<(), InvalidPoolTransactionError> {
     use revm_primitives::hardfork::SpecId;
     let spec_id = if fork_tracker.is_prague_activated() {
@@ -1244,7 +1259,7 @@ fn ensure_intrinsic_gas_with_access_list<T: EthPoolTransaction>(
     } else {
         (0, 0)
     };
-    let gas = revm_interpreter::gas::calculate_initial_tx_gas(
+    let mut gas = revm_interpreter::gas::calculate_initial_tx_gas(
         spec_id,
         transaction.input(),
         transaction.is_create(),
@@ -1252,6 +1267,10 @@ fn ensure_intrinsic_gas_with_access_list<T: EthPoolTransaction>(
         access_list_storages as u64,
         transaction.authorization_list().map(|l| l.len()).unwrap_or_default() as u64,
     );
+    let total_additional_gas =
+        additional_gas.saturating_add(transaction.additional_intrinsic_gas());
+    gas.initial_gas = gas.initial_gas.saturating_add(total_additional_gas);
+    gas.floor_gas = gas.floor_gas.saturating_add(total_additional_gas);
 
     let gas_limit = transaction.gas_limit();
     let minimum_gas_limit = gas.initial_gas.max(gas.floor_gas);
@@ -1362,14 +1381,14 @@ mod tests {
             tx.set_gas_limit(required_gas - 1);
             assert!(
                 matches!(
-                    ensure_intrinsic_gas_with_access_list(&tx, &forks, false),
+                    ensure_intrinsic_gas_with_access_list(&tx, &forks, false, 0),
                     Err(InvalidPoolTransactionError::GasLimitBelowMinimum { .. })
                 ),
                 "must still enforce {name} gas"
             );
             tx.set_gas_limit(required_gas);
             assert!(
-                ensure_intrinsic_gas_with_access_list(&tx, &forks, false).is_ok(),
+                ensure_intrinsic_gas_with_access_list(&tx, &forks, false, 0).is_ok(),
                 "must accept exact {name} gas without an access-list surcharge"
             );
             assert!(
