@@ -1,10 +1,10 @@
 //! E2E tests for ops whitelist/revoke via sentinel transactions in `eth_sendRawTransaction`.
 
-use crate::common::e2e::{ensure_mock_purpose_keys, seismic_payload_attributes};
+use crate::common::e2e::{ensure_mock_purpose_keys, seismic_payload_attributes, Wallet};
 use alloy_consensus::SignableTransaction;
 use alloy_eips::eip2718::Encodable2718;
 use alloy_primitives::{address, aliases::U96, Address, Bytes, TxKind, B256, U256};
-use alloy_signer::{Signer, SignerSync};
+use alloy_signer::Signer;
 use alloy_signer_local::PrivateKeySigner;
 use alloy_sol_types::{sol, SolCall};
 use jsonrpsee::{
@@ -13,7 +13,6 @@ use jsonrpsee::{
     rpc_params,
 };
 use reth_chainspec::{make_genesis_header, Chain, ChainSpec};
-use reth_e2e_test_utils::wallet::Wallet;
 use reth_node_builder::{EngineNodeLauncher, Node, NodeBuilder, NodeConfig, NodeHandle};
 use reth_node_core::args::{DevArgs, RpcServerArgs};
 use reth_primitives_traits::SealedHeader;
@@ -21,8 +20,11 @@ use reth_rpc_builder::RpcModuleSelection;
 use reth_rpc_layer::{eip712_signing_hash, WHITELIST_TX_SENTINEL};
 use reth_seismic_node::node::SeismicNode;
 use reth_tasks::TaskManager;
-use seismic_alloy_consensus::{TxSeismic, TxSeismicElements, TypedDataRequest};
-use std::{str::FromStr, sync::Arc};
+use seismic_alloy_consensus::{
+    PqSignature, SeismicTxEnvelope, TxSeismic, TxSeismicElements, TypedDataRequest,
+};
+use seismic_alloy_network::wallet::PqSigner;
+use std::sync::Arc;
 
 sol! {
     interface OpsWhitelistTxAuth {
@@ -77,21 +79,22 @@ fn dev_chain_spec_with_governance(governance_address: Address) -> Arc<ChainSpec>
     })
 }
 
-/// Build and sign a legacy transaction targeting the sentinel address with the given calldata.
-fn build_sentinel_tx(signer: &PrivateKeySigner, chain_id: u64, calldata: Bytes) -> Bytes {
-    let tx = alloy_consensus::TxLegacy {
-        chain_id: Some(chain_id),
+/// Build and sign an EIP-2930 transaction targeting the sentinel address with the given calldata.
+fn build_sentinel_tx(signer: &PqSigner, chain_id: u64, calldata: Bytes) -> Bytes {
+    let tx = alloy_consensus::TxEip2930 {
+        chain_id,
         nonce: 0,
         gas_limit: 100_000,
         gas_price: 0,
         to: TxKind::Call(WHITELIST_TX_SENTINEL),
         value: U256::ZERO,
         input: calldata,
+        access_list: Default::default(),
     };
 
-    let sig = signer.sign_hash_sync(&tx.signature_hash()).expect("sign sentinel tx");
+    let sig = signer.sign_hash(&SignableTransaction::<PqSignature>::signature_hash(&tx));
     let signed = tx.into_signed(sig);
-    let envelope = alloy_consensus::TxEnvelope::Legacy(signed);
+    let envelope = SeismicTxEnvelope::Eip2930(signed);
     Encodable2718::encoded_2718(&envelope).into()
 }
 
@@ -110,14 +113,14 @@ async fn submit_sentinel(client: &HttpClient, raw_tx: &Bytes) -> Result<String, 
 /// `eth_sendRawTransaction` accepts two payload forms: raw RLP bytes and EIP-712
 /// typed data. The typed-data form can only express a `TxSeismic` (type 0x4A) —
 /// `SeismicTxEnvelope::decode_712` decodes nothing else — so unlike
-/// [`build_sentinel_tx`] (a legacy tx) the sentinel call here rides in a seismic tx
+/// [`build_sentinel_tx`] (an EIP-2930 tx) the sentinel call here rides in a seismic tx
 /// with `message_version = 2`, which selects the EIP-712 signing hash that the node
 /// recovers the signer against after re-encoding the typed data to RLP. The
 /// whitelist calldata is carried as plaintext `input`: sentinel txs are intercepted
 /// at the RPC layer, which parses `input` directly and never decrypts, so the
 /// encryption-related seismic elements are inert plumbing here.
 fn build_sentinel_typed_data_tx(
-    signer: &PrivateKeySigner,
+    signer: &PqSigner,
     chain_id: u64,
     calldata: Bytes,
     env: Envelope,
@@ -132,12 +135,9 @@ fn build_sentinel_typed_data_tx(
         value: U256::ZERO,
         input: calldata,
         seismic_elements: TxSeismicElements {
-            // Any well-formed compressed secp256k1 point works — nothing on the
-            // sentinel path performs ECDH against it.
-            encryption_pubkey: secp256k1::PublicKey::from_str(
-                "028e76821eb4d77fd30223ca971c49738eb5b5b71eabe93f96b348fdce788ae5a0",
-            )
-            .expect("valid compressed secp256k1 point"),
+            // Any ciphertext of the right length works — nothing on the sentinel path
+            // decapsulates it.
+            encapsulated_key: TxSeismicElements::default().encapsulated_key,
             encryption_nonce: U96::ZERO,
             message_version: 2,
             recent_block_hash: env.recent_block_hash,
@@ -146,7 +146,7 @@ fn build_sentinel_typed_data_tx(
         },
         authorization_list: vec![],
     };
-    let sig = signer.sign_hash_sync(&tx.signature_hash()).expect("sign typed-data sentinel tx");
+    let sig = signer.sign_hash(&tx.signature_hash());
     let signed = tx.into_signed(sig);
     let expected_hash = *signed.hash();
     (signed.into(), expected_hash)
@@ -266,7 +266,7 @@ fn ops_get_storage_request(address: Address, slot: alloy_primitives::B256, id: u
 
 /// Launch a Seismic node with ops enabled and a custom governance address.
 async fn launch_ops_node(
-    governance_signer: &PrivateKeySigner,
+    governance_signer: &PqSigner,
 ) -> eyre::Result<(
     reth_e2e_test_utils::NodeHelperType<
         SeismicNode,
@@ -375,7 +375,7 @@ async fn test_ops_sentinel_whitelist_from_governance_key_both_payload_forms() {
     // submissions around the sentinel check would surface here as a pool insertion
     // (hash visible via eth_getTransactionByHash) and a missing whitelist mutation.
     reth_tracing::init_test_tracing();
-    let governance = PrivateKeySigner::random();
+    let governance = PqSigner::from_seed(&B256::random().0);
     let reader = PrivateKeySigner::random();
 
     let (node, _tasks, _wallet) = launch_ops_node(&governance).await.unwrap();
@@ -502,9 +502,9 @@ async fn test_ops_sentinel_whitelist_from_non_governance_key_fails_both_payload_
     // carried the sentinel action, so the same attacker-signed action is
     // submitted both as raw RLP bytes and as EIP-712 typed data.
     reth_tracing::init_test_tracing();
-    let governance = PrivateKeySigner::random();
-    let attacker = PrivateKeySigner::random();
-    let target = PrivateKeySigner::random();
+    let governance = PqSigner::from_seed(&B256::random().0);
+    let attacker = PqSigner::from_seed(&B256::random().0);
+    let target = PqSigner::from_seed(&B256::random().0);
 
     let (node, _tasks, _wallet) = launch_ops_node(&governance).await.unwrap();
     let rpc_url = node.rpc_url().to_string();
@@ -553,8 +553,8 @@ async fn test_ops_sentinel_whitelist_from_non_governance_key_fails_both_payload_
 #[tokio::test(flavor = "multi_thread")]
 async fn test_ops_sentinel_rejects_wrong_validator_id() {
     reth_tracing::init_test_tracing();
-    let governance = PrivateKeySigner::random();
-    let reader = PrivateKeySigner::random();
+    let governance = PqSigner::from_seed(&B256::random().0);
+    let reader = PqSigner::from_seed(&B256::random().0);
 
     let (node, _tasks, _wallet) = launch_ops_node(&governance).await.unwrap();
     let client = HttpClientBuilder::default().build(node.rpc_url()).unwrap();
@@ -581,8 +581,8 @@ async fn test_ops_sentinel_rejects_wrong_validator_id() {
 #[tokio::test(flavor = "multi_thread")]
 async fn test_ops_sentinel_rejects_non_canonical_recent_block_hash() {
     reth_tracing::init_test_tracing();
-    let governance = PrivateKeySigner::random();
-    let reader = PrivateKeySigner::random();
+    let governance = PqSigner::from_seed(&B256::random().0);
+    let reader = PqSigner::from_seed(&B256::random().0);
 
     let (node, _tasks, _wallet) = launch_ops_node(&governance).await.unwrap();
     let client = HttpClientBuilder::default().build(node.rpc_url()).unwrap();
@@ -610,8 +610,8 @@ async fn test_ops_sentinel_rejects_non_canonical_recent_block_hash() {
 #[tokio::test(flavor = "multi_thread")]
 async fn test_ops_sentinel_rejects_block_range_over_bound() {
     reth_tracing::init_test_tracing();
-    let governance = PrivateKeySigner::random();
-    let reader = PrivateKeySigner::random();
+    let governance = PqSigner::from_seed(&B256::random().0);
+    let reader = PqSigner::from_seed(&B256::random().0);
 
     let (node, _tasks, _wallet) = launch_ops_node(&governance).await.unwrap();
     let client = HttpClientBuilder::default().build(node.rpc_url()).unwrap();
@@ -642,8 +642,8 @@ async fn test_ops_sentinel_rejects_block_range_over_bound() {
 #[tokio::test(flavor = "multi_thread")]
 async fn test_ops_sentinel_rejects_expired_against_head() {
     reth_tracing::init_test_tracing();
-    let governance = PrivateKeySigner::random();
-    let reader = PrivateKeySigner::random();
+    let governance = PqSigner::from_seed(&B256::random().0);
+    let reader = PqSigner::from_seed(&B256::random().0);
 
     let (mut node, _tasks, _wallet) = launch_ops_node(&governance).await.unwrap();
     let client = HttpClientBuilder::default().build(node.rpc_url()).unwrap();
@@ -677,8 +677,8 @@ async fn test_ops_sentinel_rejects_expired_against_head() {
 #[tokio::test(flavor = "multi_thread")]
 async fn test_ops_sentinel_rejects_replayed_nonce() {
     reth_tracing::init_test_tracing();
-    let governance = PrivateKeySigner::random();
-    let reader = PrivateKeySigner::random();
+    let governance = PqSigner::from_seed(&B256::random().0);
+    let reader = PqSigner::from_seed(&B256::random().0);
 
     let (node, _tasks, _wallet) = launch_ops_node(&governance).await.unwrap();
     let client = HttpClientBuilder::default().build(node.rpc_url()).unwrap();
@@ -711,7 +711,7 @@ async fn test_ops_sentinel_rejects_replayed_nonce() {
 #[tokio::test(flavor = "multi_thread")]
 async fn test_ops_bootstrap_endpoints_are_unauthenticated() {
     reth_tracing::init_test_tracing();
-    let governance = PrivateKeySigner::random();
+    let governance = PqSigner::from_seed(&B256::random().0);
 
     let (node, _tasks, _wallet) = launch_ops_node(&governance).await.unwrap();
     let ops_client = build_ops_client(&node_ops_url!(node));
@@ -726,8 +726,8 @@ async fn test_ops_bootstrap_endpoints_are_unauthenticated() {
 #[tokio::test(flavor = "multi_thread")]
 async fn test_ops_admin_nonce_advances_after_successful_sentinel_tx() {
     reth_tracing::init_test_tracing();
-    let governance = PrivateKeySigner::random();
-    let reader = PrivateKeySigner::random();
+    let governance = PqSigner::from_seed(&B256::random().0);
+    let reader = PqSigner::from_seed(&B256::random().0);
 
     let (node, _tasks, _wallet) = launch_ops_node(&governance).await.unwrap();
     let client = HttpClientBuilder::default().build(node.rpc_url()).unwrap();
@@ -760,8 +760,8 @@ async fn test_ops_sentinel_rejects_expires_before_reference() {
     // `expires_at_block < reference_block_number` sub-arm of check #3, which
     // catches envelopes built with a reference newer than the expiry.
     reth_tracing::init_test_tracing();
-    let governance = PrivateKeySigner::random();
-    let reader = PrivateKeySigner::random();
+    let governance = PqSigner::from_seed(&B256::random().0);
+    let reader = PqSigner::from_seed(&B256::random().0);
 
     let (mut node, _tasks, _wallet) = launch_ops_node(&governance).await.unwrap();
     let client = HttpClientBuilder::default().build(node.rpc_url()).unwrap();
@@ -802,8 +802,8 @@ async fn test_ops_sentinel_accepts_admin_nonce_gap_jump() {
     // be strictly greater, and anything lower (including values inside the
     // jumped-over range) is silently dropped as a stale/replay payload.
     reth_tracing::init_test_tracing();
-    let governance = PrivateKeySigner::random();
-    let reader = PrivateKeySigner::random();
+    let governance = PqSigner::from_seed(&B256::random().0);
+    let reader = PqSigner::from_seed(&B256::random().0);
 
     let (node, _tasks, _wallet) = launch_ops_node(&governance).await.unwrap();
     let client = HttpClientBuilder::default().build(node.rpc_url()).unwrap();
@@ -857,7 +857,7 @@ async fn test_ops_non_bootstrap_method_requires_signature() {
     // an X-Signature header must be rejected with 400 by the auth path.
     // Also confirms the matches! arm is exact-match and not substring-prone.
     reth_tracing::init_test_tracing();
-    let governance = PrivateKeySigner::random();
+    let governance = PqSigner::from_seed(&B256::random().0);
     let (node, _tasks, _wallet) = launch_ops_node(&governance).await.unwrap();
     let ops_url = node_ops_url!(node);
 
@@ -907,8 +907,8 @@ async fn test_ops_sentinel_does_not_burn_nonce_on_action_validation_failure() {
     // nonce and re-sign. Same envelope nonce must work on retry with a corrected
     // expires_at.
     reth_tracing::init_test_tracing();
-    let governance = PrivateKeySigner::random();
-    let reader = PrivateKeySigner::random();
+    let governance = PqSigner::from_seed(&B256::random().0);
+    let reader = PqSigner::from_seed(&B256::random().0);
 
     let (node, _tasks, _wallet) = launch_ops_node(&governance).await.unwrap();
     let client = HttpClientBuilder::default().build(node.rpc_url()).unwrap();
@@ -967,8 +967,8 @@ async fn test_ops_sentinel_rejected_by_send_raw_transaction_sync() {
     // sync endpoint must reject them immediately rather than time out at 30s
     // (the upstream default).
     reth_tracing::init_test_tracing();
-    let governance = PrivateKeySigner::random();
-    let reader = PrivateKeySigner::random();
+    let governance = PqSigner::from_seed(&B256::random().0);
+    let reader = PqSigner::from_seed(&B256::random().0);
 
     let (node, _tasks, _wallet) = launch_ops_node(&governance).await.unwrap();
     let client = HttpClientBuilder::default().build(node.rpc_url()).unwrap();
@@ -1024,7 +1024,7 @@ async fn test_ops_sentinel_whitelisted_key_expires_when_head_passes_key_block() 
     // block, and is then rejected. Confirms the validator's view of expiry is
     // bound to canonical head, not host wall clock.
     reth_tracing::init_test_tracing();
-    let governance = PrivateKeySigner::random();
+    let governance = PqSigner::from_seed(&B256::random().0);
     let reader = PrivateKeySigner::random();
 
     let (mut node, _tasks, _wallet) = launch_ops_node(&governance).await.unwrap();

@@ -21,7 +21,6 @@ use alloy_rpc_types_eth::{
     simulate::{SimBlock as EthSimBlock, SimulatePayload as EthSimulatePayload, SimulatedBlock},
     AccountInfo, Bundle, EthCallResponse, StateContext,
 };
-use alloy_seismic_evm::secp256k1::{PublicKey, SecretKey};
 use jsonrpsee::{
     core::{async_trait, RegisterMethodError, RpcResult},
     proc_macros::rpc,
@@ -48,6 +47,7 @@ use seismic_alloy_rpc_types::{
     SeismicCallRequest, SeismicRawTxRequest, SeismicTransactionRequest,
     SimBlock as SeismicSimBlock, SimulatePayload as SeismicSimulatePayload,
 };
+use seismic_crypto::pq::TxDecapsulationKey;
 use serde::{Deserialize, Serialize};
 use std::{
     net::{Ipv4Addr, SocketAddr, SocketAddrV4},
@@ -69,7 +69,7 @@ pub const COMPATIBILITY_BALANCE: U256 =
 pub trait SeismicApi {
     /// Returns the network public key.
     #[method(name = "getTeePublicKey")]
-    async fn get_tee_public_key(&self) -> RpcResult<PublicKey>;
+    async fn get_tee_public_key(&self) -> RpcResult<Bytes>;
 
     /// Returns the active key epoch, its network public key, and the pending key
     /// rotation (if one is announced), so wallets can pre-fetch the next key, switch
@@ -96,7 +96,7 @@ pub struct KeyEpochInfo {
     pub activation_block: u64,
     /// The network encryption key wallets encrypt to today; identical to
     /// `seismic_getTeePublicKey`.
-    pub tee_public_key: PublicKey,
+    pub tee_public_key: Bytes,
     /// The announced-but-not-yet-activated rotation, if any.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pending_rotation: Option<PendingRotation>,
@@ -115,7 +115,7 @@ pub struct PendingRotation {
     /// The next network encryption key, present once this node has fetched it from
     /// its custodian (usually well before activation).
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub tee_public_key: Option<PublicKey>,
+    pub tee_public_key: Option<Bytes>,
 }
 
 /// Public devp2p information for a Seismic node.
@@ -146,10 +146,10 @@ impl<P: PeersInfo> SeismicApi<P> {
 
 #[async_trait]
 impl<P: PeersInfo + 'static> SeismicApiServer for SeismicApi<P> {
-    async fn get_tee_public_key(&self) -> RpcResult<PublicKey> {
+    async fn get_tee_public_key(&self) -> RpcResult<Bytes> {
         trace!(target: "rpc::seismic", "Serving seismic_getTeePublicKey");
         let (_, keys) = self.keyring.current().map_err(keyring_unavailable_error)?;
-        Ok(keys.tx_io.public_key())
+        Ok(Bytes::copy_from_slice(keys.tx_io.public_key()))
     }
 
     async fn get_key_epoch_info(&self) -> RpcResult<KeyEpochInfo> {
@@ -184,12 +184,14 @@ fn key_epoch_info(
         view.schedule.pending_after(view.head_number).map(|entry| PendingRotation {
             epoch: entry.epoch,
             activation_block: entry.activation_block,
-            tee_public_key: keyring.keys_for_epoch(entry.epoch).map(|k| k.tx_io.public_key()),
+            tee_public_key: keyring
+                .keys_for_epoch(entry.epoch)
+                .map(|k| Bytes::copy_from_slice(k.tx_io.public_key())),
         });
     Ok(KeyEpochInfo {
         current_epoch,
         activation_block,
-        tee_public_key: keys.tx_io.public_key(),
+        tee_public_key: Bytes::copy_from_slice(keys.tx_io.public_key()),
         pending_rotation,
     })
 }
@@ -312,12 +314,12 @@ impl<Eth> EthApiExt<Eth> {
     // TODO(purpose-key rotation, spec §8): once activation enforcement lands, retry
     // AEAD failures once with the previous epoch's key within the freshness window
     // to smooth the boundary. Dead code until rotations can activate.
-    fn tx_io_sk(&self) -> Result<SecretKey, EthApiError> {
+    fn tx_io_sk(&self) -> Result<TxDecapsulationKey, EthApiError> {
         let (_, keys) = self
             .keyring
             .current()
             .map_err(|e| EthApiError::Other(Box::new(keyring_unavailable_error(e))))?;
-        Ok(keys.tx_io.secret_key())
+        Ok(keys.tx_io.secret_key().clone())
     }
 
     /// Build transaction metadata for encryption/decryption.
@@ -371,7 +373,7 @@ impl<Eth> EthApiExt<Eth> {
     fn reencrypt_revert_output<E>(
         err: E,
         seismic_tx_request: &SeismicTransactionRequest,
-        tx_io_sk: &SecretKey,
+        tx_io_sk: &TxDecapsulationKey,
     ) -> Result<E, EthApiError>
     where
         E: AsEthApiError + FromEthApiError,
@@ -969,16 +971,15 @@ mod tests {
     #![allow(clippy::unwrap_used)] // test code
 
     use super::*;
-    use alloy_seismic_evm::{
-        secp256k1::{Secp256k1, SecretKey},
-        PurposeKeys,
-    };
+    use alloy_seismic_evm::PurposeKeys;
     use reth_seismic_keys::{CanonicalRotationView, RotationEntry, RotationSchedule};
+    use seismic_crypto::pq::{Kem, TxIoKeypair, TxKem};
 
     fn test_keys(seed: u8) -> PurposeKeys {
-        let sk = SecretKey::from_byte_array(&[seed; 32]).unwrap();
-        let tx_io = secp256k1::Keypair::from_secret_key(&Secp256k1::new(), &sk);
-        PurposeKeys { tx_io, rng_ikm: seismic_crypto::RngIkm::from_bytes([seed; 64]) }
+        PurposeKeys {
+            tx_io: TxIoKeypair::from_seed(&[seed; 64]),
+            rng_ikm: seismic_crypto::RngIkm::from_bytes([seed; 64]),
+        }
     }
 
     #[test]
@@ -1003,17 +1004,6 @@ mod tests {
             head_number: 100,
             schedule: before_activation.schedule.clone(),
         };
-        let client_sk = test_keys(3).tx_io.secret_key();
-        let elements = TxSeismicElements {
-            encryption_pubkey: client_sk.public_key(&Secp256k1::new()),
-            signed_read: true,
-            expires_at_block: 200,
-            ..Default::default()
-        };
-        let request: SeismicTransactionRequest =
-            TxSeismic { seismic_elements: elements, ..Default::default() }.into();
-        let request = request.from(Address::ZERO);
-        let metadata = request.metadata(Address::ZERO).unwrap();
         let plaintext = Bytes::from_static(b"private revert data");
 
         // Forward activation and a reorg back to the outgoing epoch must both
@@ -1024,17 +1014,29 @@ mod tests {
         ] {
             keyring.replace_canonical_view(start);
             let request_key = api.tx_io_sk().unwrap();
-            let request_pk = request_key.public_key(&Secp256k1::new());
+            let request_pk = keyring.current().unwrap().1.tx_io.public_key().to_vec();
+            let (encapsulated_key, shared_secret) =
+                TxSeismicElements::encapsulate(&request_pk).unwrap();
+            let elements = TxSeismicElements {
+                encapsulated_key,
+                signed_read: true,
+                expires_at_block: 200,
+                ..Default::default()
+            };
+            let request: SeismicTransactionRequest =
+                TxSeismic { seismic_elements: elements.clone(), ..Default::default() }.into();
+            let request = request.from(Address::ZERO);
+            let metadata = request.metadata(Address::ZERO).unwrap();
             let ciphertext =
-                elements.client_encrypt(&plaintext, &request_pk, &client_sk, &metadata).unwrap();
+                elements.client_encrypt(&plaintext, &shared_secret, &metadata).unwrap();
             assert_eq!(
                 metadata.decrypt_request(&request_key, &ciphertext).unwrap(),
                 plaintext.as_ref()
             );
 
             keyring.replace_canonical_view(end);
-            let current_pk = api.tx_io_sk().unwrap().public_key(&Secp256k1::new());
-            assert_ne!(request_pk, current_pk);
+            let current_key = api.tx_io_sk().unwrap();
+            assert_ne!(request_pk, keyring.current().unwrap().1.tx_io.public_key());
             let error = EthApiError::InvalidTransaction(RpcInvalidTransactionError::Revert(
                 RevertError::new(plaintext.clone()),
             ));
@@ -1047,10 +1049,13 @@ mod tests {
                 _ => panic!("expected a revert error"),
             };
             assert_eq!(
-                elements.client_decrypt(&output, &request_pk, &client_sk, &metadata).unwrap(),
+                elements.client_decrypt(&output, &shared_secret, &metadata).unwrap(),
                 plaintext
             );
-            assert!(elements.client_decrypt(&output, &current_pk, &client_sk, &metadata).is_err());
+            // The secret the current key derives from the same ciphertext does not open it.
+            let current_secret =
+                TxKem::decapsulate(&current_key, &elements.encapsulated_key).unwrap();
+            assert!(elements.client_decrypt(&output, &current_secret, &metadata).is_err());
         }
     }
 
@@ -1061,7 +1066,7 @@ mod tests {
         let info = key_epoch_info(&keyring).unwrap();
         assert_eq!(info.current_epoch, 0);
         assert_eq!(info.activation_block, 0);
-        assert_eq!(info.tee_public_key, test_keys(1).tx_io.public_key());
+        assert_eq!(info.tee_public_key.as_ref(), test_keys(1).tx_io.public_key());
         assert_eq!(info.pending_rotation, None);
     }
 
@@ -1094,7 +1099,10 @@ mod tests {
         let info = key_epoch_info(&keyring).unwrap();
         assert_eq!(info.current_epoch, 0);
         let pending = info.pending_rotation.unwrap();
-        assert_eq!(pending.tee_public_key, Some(test_keys(2).tx_io.public_key()));
+        assert_eq!(
+            pending.tee_public_key,
+            Some(Bytes::copy_from_slice(test_keys(2).tx_io.public_key()))
+        );
 
         // Past activation the rotation is current, not pending.
         keyring.replace_canonical_view(CanonicalRotationView {
@@ -1105,7 +1113,7 @@ mod tests {
         let info = key_epoch_info(&keyring).unwrap();
         assert_eq!(info.current_epoch, 1);
         assert_eq!(info.activation_block, 100);
-        assert_eq!(info.tee_public_key, test_keys(2).tx_io.public_key());
+        assert_eq!(info.tee_public_key.as_ref(), test_keys(2).tx_io.public_key());
         assert_eq!(info.pending_rotation, None);
 
         // A lower replacement head removes the orphaned rotation, not its keys.
@@ -1118,7 +1126,7 @@ mod tests {
         assert_eq!(info.current_epoch, 0);
         assert_eq!(info.activation_block, 0);
         assert_eq!(info.pending_rotation, None);
-        assert_eq!(info.tee_public_key, test_keys(1).tx_io.public_key());
+        assert_eq!(info.tee_public_key.as_ref(), test_keys(1).tx_io.public_key());
         assert!(keyring.keys_for_epoch(1).is_some());
     }
 }
