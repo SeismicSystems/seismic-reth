@@ -4,8 +4,6 @@ use crate::common::e2e::{ensure_mock_purpose_keys, seismic_payload_attributes, W
 use alloy_consensus::SignableTransaction;
 use alloy_eips::eip2718::Encodable2718;
 use alloy_primitives::{address, aliases::U96, Address, Bytes, TxKind, B256, U256};
-use alloy_signer::Signer;
-use alloy_signer_local::PrivateKeySigner;
 use alloy_sol_types::{sol, SolCall};
 use jsonrpsee::{
     core::client::ClientT,
@@ -239,14 +237,16 @@ fn build_ops_client(ops_url: &str) -> HttpClient {
 async fn send_ops_signed_request(
     url: &str,
     body: &str,
-    signer: &PrivateKeySigner,
+    signer: &PqSigner,
     nonce: Option<&str>,
     chain_id: u64,
 ) -> reqwest::Response {
     let signing_nonce = nonce.unwrap_or("");
     let hash = eip712_signing_hash(body.as_bytes(), signing_nonce, chain_id);
-    let signature = signer.sign_hash(&hash).await.unwrap();
-    let sig_hex = alloy_primitives::hex::encode(signature.as_bytes());
+    let signature = signer.sign_hash(&hash);
+    let sig_hex = alloy_primitives::hex::encode(
+        [signature.public_key().as_ref(), signature.signature().as_ref()].concat(),
+    );
 
     let mut req = reqwest::Client::new()
         .post(url)
@@ -380,7 +380,7 @@ async fn test_ops_sentinel_whitelist_from_governance_key_both_payload_forms() {
     // (hash visible via eth_getTransactionByHash) and a missing whitelist mutation.
     reth_tracing::init_test_tracing();
     let governance = PqSigner::from_seed(&B256::random().0);
-    let reader = PrivateKeySigner::random();
+    let reader = PqSigner::from_seed(&B256::random().0);
 
     let (node, _tasks, _wallet) = launch_ops_node(&governance).await.unwrap();
     let rpc_url = node.rpc_url().to_string();
@@ -1029,7 +1029,7 @@ async fn test_ops_sentinel_whitelisted_key_expires_when_head_passes_key_block() 
     // bound to canonical head, not host wall clock.
     reth_tracing::init_test_tracing();
     let governance = PqSigner::from_seed(&B256::random().0);
-    let reader = PrivateKeySigner::random();
+    let reader = PqSigner::from_seed(&B256::random().0);
 
     let (mut node, _tasks, _wallet) = launch_ops_node(&governance).await.unwrap();
     let client = HttpClientBuilder::default().build(node.rpc_url()).unwrap();
