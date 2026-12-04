@@ -185,6 +185,7 @@ impl ToTxCompact for OpTxEnvelope {
 
 impl FromTxCompact for OpTxEnvelope {
     type TxType = OpTxType;
+    type Signature = Signature;
 
     fn from_tx_compact(buf: &[u8], tx_type: OpTxType, signature: Signature) -> (Self, &[u8]) {
         match tx_type {

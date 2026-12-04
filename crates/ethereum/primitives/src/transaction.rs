@@ -34,6 +34,17 @@ macro_rules! delegate {
             Transaction::Eip7702($tx) => $tx.$method($($arg),*),
         }
     };
+    // For a method of a trait the transaction types implement more than once, where the plain
+    // call is ambiguous.
+    ($self:expr => $tx:ident as $trait:path => $method:ident($($arg:expr),*)) => {
+        match $self {
+            Transaction::Legacy($tx) => <_ as $trait>::$method($tx $(, $arg)*),
+            Transaction::Eip2930($tx) => <_ as $trait>::$method($tx $(, $arg)*),
+            Transaction::Eip1559($tx) => <_ as $trait>::$method($tx $(, $arg)*),
+            Transaction::Eip4844($tx) => <_ as $trait>::$method($tx $(, $arg)*),
+            Transaction::Eip7702($tx) => <_ as $trait>::$method($tx $(, $arg)*),
+        }
+    };
 }
 
 /// A raw transaction.
@@ -193,15 +204,15 @@ impl alloy_consensus::Transaction for Transaction {
 
 impl SignableTransaction<Signature> for Transaction {
     fn set_chain_id(&mut self, chain_id: alloy_primitives::ChainId) {
-        delegate!(self => tx.set_chain_id(chain_id))
+        delegate!(self => tx as SignableTransaction<Signature> => set_chain_id(chain_id))
     }
 
     fn encode_for_signing(&self, out: &mut dyn alloy_rlp::BufMut) {
-        delegate!(self => tx.encode_for_signing(out))
+        delegate!(self => tx as SignableTransaction<Signature> => encode_for_signing(out))
     }
 
     fn payload_len_for_signature(&self) -> usize {
-        delegate!(self => tx.payload_len_for_signature())
+        delegate!(self => tx as SignableTransaction<Signature> => payload_len_for_signature())
     }
 
     fn into_signed(self, signature: Signature) -> Signed<Self> {
