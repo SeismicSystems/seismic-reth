@@ -525,26 +525,25 @@ fn rebuild_simulated_signed_read_tx(
 /// simulated blocks, each reconstructed header is linked to the hash of the preceding
 /// reconstructed block.
 fn reconstruct_simulated_blocks<Halt>(
-    seismic_sim_blocks: &[SeismicSimBlock<SeismicCallRequest>],
+    resolved_blocks: &[Vec<SeismicCall>],
     raw_results: Vec<SimulatedBlockExecution<SeismicPrimitives, Halt>>,
 ) -> Result<Vec<SimulatedBlockExecution<SeismicPrimitives, Halt>>, EthApiError> {
-    if seismic_sim_blocks.len() != raw_results.len() {
+    if resolved_blocks.len() != raw_results.len() {
         return Err(EthApiError::InternalEthError)
     }
 
     let mut reconstructed = Vec::with_capacity(raw_results.len());
     let mut parent_hash = None;
 
-    for (sim_block, execution) in seismic_sim_blocks.iter().zip(raw_results) {
-        if sim_block.calls.len() != execution.block.body().transactions.len() {
+    for (calls, execution) in resolved_blocks.iter().zip(raw_results) {
+        if calls.len() != execution.block.body().transactions.len() {
             return Err(EthApiError::InternalEthError)
         }
 
-        let mut response_transactions = Vec::with_capacity(sim_block.calls.len());
-        for (call, executed_tx) in
-            sim_block.calls.iter().zip(execution.block.clone_transactions_recovered())
+        let mut response_transactions = Vec::with_capacity(calls.len());
+        for (call, executed_tx) in calls.iter().zip(execution.block.clone_transactions_recovered())
         {
-            let response_tx = match resolve_seismic_call(call.clone())? {
+            let response_tx = match call {
                 SeismicCall::Transparent(_) => executed_tx,
                 SeismicCall::SignedRead { request, .. } => {
                     let ciphertext_input = request.inner.input.input.clone().ok_or_else(|| {
@@ -614,15 +613,17 @@ where
         let validation = payload.validation;
         let return_full_transactions = payload.return_full_transactions;
         let tx_io_sk = self.tx_io_sk()?;
-        let seismic_sim_blocks: Vec<SeismicSimBlock<SeismicCallRequest>> =
-            payload.block_state_calls.clone();
 
-        // Recover EthSimBlocks from the SeismicSimulatePayload<SeismicCallRequest>
+        // Recover EthSimBlocks from the SeismicSimulatePayload<SeismicCallRequest>, resolving
+        // (and verifying) each call once and reusing it for reconstruction and encryption.
+        let mut resolved_blocks: Vec<Vec<SeismicCall>> =
+            Vec::with_capacity(payload.block_state_calls.len());
         let mut eth_simulated_blocks: Vec<
             EthSimBlock<<Eth::NetworkTypes as RpcTypes>::TransactionRequest>,
         > = Vec::with_capacity(payload.block_state_calls.len());
         for block in payload.block_state_calls {
             let SeismicSimBlock { block_overrides, state_overrides, calls } = block;
+            let mut resolved_calls = Vec::with_capacity(calls.len());
             let mut prepared_calls = Vec::with_capacity(calls.len());
 
             for call in calls {
@@ -630,9 +631,11 @@ where
                 let signature_gas = call.signature_gas();
                 let plaintext_tx_req =
                     seismic_call_to_plaintext_tx(&call, &tx_io_sk, self.eth_api.provider())?;
+                resolved_calls.push(call);
                 prepared_calls.push((plaintext_tx_req, signature_gas).into());
             }
 
+            resolved_blocks.push(resolved_calls);
             let prepared_block =
                 EthSimBlock { block_overrides, state_overrides, calls: prepared_calls };
 
@@ -653,13 +656,12 @@ where
         )
         .await?;
 
-        let raw_results = reconstruct_simulated_blocks(&seismic_sim_blocks, raw_results)?;
+        let raw_results = reconstruct_simulated_blocks(&resolved_blocks, raw_results)?;
 
         let mut result = Vec::with_capacity(raw_results.len());
 
         // Convert reconstructed Seismic blocks into RPC blocks.
-        for (block, execution) in seismic_sim_blocks.iter().zip(raw_results) {
-            let SeismicSimBlock::<SeismicCallRequest> { calls, .. } = block;
+        for (calls, execution) in resolved_blocks.into_iter().zip(raw_results) {
             let mut simulated_block = reth_rpc_eth_types::simulate::build_simulated_block(
                 execution.block,
                 execution.results,
@@ -670,11 +672,8 @@ where
 
             // Encrypt signed-read outputs and replace plaintext revert messages with the generic
             // form after the response block has been rebuilt with ciphertext-backed tx hashes.
-            for (call_result, call) in call_results.iter_mut().zip(calls.iter()) {
-                let SeismicCall::SignedRead { request, .. } = resolve_seismic_call(call.clone())?
-                else {
-                    continue
-                };
+            for (call_result, call) in call_results.iter_mut().zip(calls) {
+                let SeismicCall::SignedRead { request, .. } = call else { continue };
 
                 // `build_simulated_block` sets a non-empty `return_data` only for
                 // `ExecutionResult::Revert` (halts always leave it empty), and derives
@@ -722,24 +721,26 @@ where
         );
 
         let tx_io_sk = self.tx_io_sk()?;
-        // Keep originals so we can encrypt return data per-call after the inner call_many.
-        let seismic_bundles = bundles.clone();
 
         // Convert each Bundle<SeismicCallRequest> into the upstream Bundle<TransactionRequest>:
-        // unsigned requests are sanitized; signed requests have their freshness validated and
-        // calldata decrypted by `seismic_call_to_plaintext_tx`.
+        // resolve (and verify) each call once, keeping the resolved calls to encrypt outputs
+        // after `call_many_raw`.
+        let mut resolved_bundles: Vec<Vec<SeismicCall>> = Vec::with_capacity(bundles.len());
         let mut prepared_bundles: Vec<Bundle<<Eth::NetworkTypes as RpcTypes>::TransactionRequest>> =
             Vec::with_capacity(bundles.len());
         for bundle in bundles {
             let Bundle { transactions, block_override } = bundle;
+            let mut resolved = Vec::with_capacity(transactions.len());
             let mut prepared = Vec::with_capacity(transactions.len());
             for call in transactions {
                 let call = resolve_seismic_call(call)?;
                 let signature_gas = call.signature_gas();
                 let plaintext_tx_req =
                     seismic_call_to_plaintext_tx(&call, &tx_io_sk, self.eth_api.provider())?;
+                resolved.push(call);
                 prepared.push((plaintext_tx_req, signature_gas).into());
             }
+            resolved_bundles.push(resolved);
             prepared_bundles.push(Bundle { transactions: prepared, block_override });
         }
 
@@ -753,13 +754,11 @@ where
         // Encrypt return data (and re-encrypt revert output) for signed-read calls so the
         // response is readable only by the signer (matches the single-call `eth_call` behavior).
         let mut result: Vec<Vec<EthCallResponse>> = Vec::with_capacity(raw_results.len());
-        for (bundle, bundle_results) in
-            seismic_bundles.iter().filter(|bundle| !bundle.transactions.is_empty()).zip(raw_results)
+        for (calls, bundle_results) in
+            resolved_bundles.into_iter().filter(|calls| !calls.is_empty()).zip(raw_results)
         {
             let mut encrypted_bundle_results = Vec::with_capacity(bundle_results.len());
-            for (call, call_result) in bundle.transactions.iter().zip(bundle_results) {
-                let call = resolve_seismic_call(call.clone())?;
-
+            for (call, call_result) in calls.into_iter().zip(bundle_results) {
                 let response = match (call, call_result) {
                     (SeismicCall::Transparent(_), Ok(value)) => {
                         EthCallResponse { value: Some(value), error: None }
