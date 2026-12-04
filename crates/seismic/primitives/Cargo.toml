@@ -38,12 +38,10 @@ serde_with = { workspace = true, optional = true }
 
 # misc
 derive_more = { workspace = true, features = ["deref", "from", "into", "constructor"] }
-secp256k1 = { workspace = true, features = ["rand", "std", "global-context", "recovery"], optional = true }
 tracing.workspace = true
 
 # test
 arbitrary = { workspace = true, features = ["derive"], optional = true }
-rand_08 = { workspace = true, optional = true }
 proptest = { workspace = true, optional = true }
 
 [dev-dependencies]
@@ -51,11 +49,9 @@ arbitrary.workspace = true
 proptest-arbitrary-interop.workspace = true
 proptest.workspace = true
 rand.workspace = true
-rand_08.workspace = true
 reth-codecs = { workspace = true, features = ["test-utils"] }
 reth-seismic-test-utils.workspace = true
 rstest.workspace = true
-secp256k1 = { workspace = true, features = ["rand", "std", "global-context", "recovery"] }
 serde_json.workspace = true
 bincode.workspace = true
 test-fuzz.workspace = true
@@ -71,7 +67,6 @@ std = [
     "serde?/std",
     "bytes?/std",
     "derive_more/std",
-    "secp256k1?/std",
     "alloy-rlp/std",
     "reth-zstd-compressors?/std",
     "seismic-alloy-consensus/std",
@@ -102,9 +97,7 @@ serde = [
     "reth-codecs?/serde",
     "seismic-alloy-consensus/serde",
     "rand/serde",
-    "secp256k1?/serde",
     "revm-context/serde",
-    "rand_08?/serde",
     "seismic-revm/serde",
 ]
 serde-bincode-compat = [
@@ -123,13 +116,10 @@ test-utils = [
 arbitrary = [
     "std",
     "dep:arbitrary",
-    "dep:secp256k1",
-    "secp256k1/rand",
     "reth-primitives-traits/arbitrary",
     "reth-codecs?/arbitrary",
     "seismic-alloy-consensus/arbitrary",
     "alloy-consensus/arbitrary",
     "alloy-eips/arbitrary",
     "alloy-primitives/arbitrary",
-    "rand_08",
 ]

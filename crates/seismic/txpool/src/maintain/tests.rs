@@ -5,7 +5,7 @@ use super::*;
 use crate::{SeismicPaymentError, SeismicTransactionValidator};
 use alloy_consensus::{transaction::Recovered, SignableTransaction, TxLegacy};
 use alloy_eips::eip2718::Encodable2718;
-use alloy_primitives::{Address, Bytes, FlaggedStorage, Signature, TxKind, B256, U256};
+use alloy_primitives::{Address, Bytes, FlaggedStorage, TxKind, B256, U256};
 use reth_chainspec::ChainSpec;
 use reth_execution_types::{Chain, ExecutionOutcome};
 use reth_primitives_traits::{Account, Block as _, Bytecode};
@@ -37,7 +37,11 @@ use reth_trie_common::{
     MultiProofTargets, StorageMultiProof, StorageProof, TrieInput,
 };
 use revm::{context::result::InvalidTransaction, database::BundleState};
-use seismic_revm::gas_token_registry::{token_metadata_slot, TokenPrecision, TOKEN_COUNT_SLOT};
+use seismic_alloy_consensus::PqSignature;
+use seismic_revm::{
+    gas_token_registry::{token_metadata_slot, TokenPrecision, TOKEN_COUNT_SLOT},
+    handler::TX_SIGNATURE_GAS,
+};
 use std::{collections::HashMap, sync::Mutex, time::Duration};
 
 struct TestState {
@@ -527,14 +531,13 @@ fn pooled_legacy(sender: Address, nonce: u64) -> SeismicPooledTransaction {
     let tx = TxLegacy {
         chain_id: Some(5123),
         nonce,
-        gas_limit: 21_000,
+        gas_limit: 21_000 + TX_SIGNATURE_GAS,
         gas_price: 10_000_000_000,
         // Unchecked fixture signers still need distinct signed transaction hashes.
         to: TxKind::Call(sender),
         ..Default::default()
     };
-    let signed: SeismicTransactionSigned =
-        tx.into_signed(Signature::new(U256::from(1), U256::from(1), false)).into();
+    let signed: SeismicTransactionSigned = tx.into_signed(PqSignature::default()).into();
     let recovered = Recovered::new_unchecked(signed, sender);
     let len = recovered.encode_2718_len();
     SeismicPooledTransaction::new(recovered, len)
@@ -589,7 +592,8 @@ async fn token_only_pool_refresh(case: RefreshCase) {
     let bob = Address::with_last_byte(2);
     let token = entry(0, 6, 1);
     let precision = TokenPrecision::new(6).unwrap();
-    let raw_fee = precision.ceil(U256::from(21_000) * U256::from(10_000_000_000u64));
+    let raw_fee =
+        precision.ceil(U256::from(21_000 + TX_SIGNATURE_GAS) * U256::from(10_000_000_000u64));
     seed_registry(&state, &[token]);
     seed_balances(
         &state,
