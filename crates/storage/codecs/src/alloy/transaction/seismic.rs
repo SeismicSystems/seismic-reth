@@ -324,6 +324,7 @@ impl ToTxCompact for SeismicTxEnvelope {
 }
 
 impl FromTxCompact for SeismicTxEnvelope {
+    type Signature = Signature;
     type TxType = SeismicTxType;
 
     fn from_tx_compact(buf: &[u8], tx_type: SeismicTxType, signature: Signature) -> (Self, &[u8]) {
