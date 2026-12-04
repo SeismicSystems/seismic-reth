@@ -39,7 +39,10 @@ pub fn well_known_purpose_keys_at(epoch: u64) -> eyre::Result<PurposeKeys> {
     if epoch == 0 {
         return Ok(PurposeKeys::well_known());
     }
-    let tx_io = TxIoKeypair::from_seed(&derive_dev_purpose_bytes("tx-io", epoch)?);
+    let tx_io = TxIoKeypair::from_seed(&derive_dev_purpose_bytes(
+        seismic_crypto::pq::TX_IO_KEM_PURPOSE,
+        epoch,
+    )?);
     let rng_ikm =
         RngIkm::from_bytes(derive_dev_purpose_bytes::<{ RngIkm::LEN }>("rng-precompile", epoch)?);
     Ok(PurposeKeys { tx_io, rng_ikm })

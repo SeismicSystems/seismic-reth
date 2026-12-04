@@ -8,8 +8,9 @@
 //! catches it and converts to `DatabaseError::Decode`. This prevents the node from
 //! crashing on corrupt DB entries (see: github.com/paradigmxyz/reth/issues/16052).
 
-use alloy_consensus::TxLegacy;
+use alloy_consensus::TxEip2930;
 use alloy_primitives::{TxKind, U256};
+use reth_codecs::Compact;
 use reth_db::{tables, test_utils::create_test_rw_db};
 use reth_db_api::{
     cursor::DbCursorRW,
@@ -23,14 +24,13 @@ use seismic_alloy_consensus::{PqSignature, SeismicTypedTransaction};
 
 /// The zstd flag in the first byte of a compact-encoded transaction.
 const ZSTD_FLAG: u8 = 0b0000_1000;
-/// An empty public key and an empty signature in a compact-encoded transaction: two zero lengths.
-const EMPTY_SIGNATURE: [u8; 8] = [0; 8];
 
 type TxTable = tables::Transactions<SeismicTransactionSigned>;
 
 fn valid_test_tx() -> SeismicTransactionSigned {
-    let inner = TxLegacy {
-        chain_id: Some(1),
+    let inner = TxEip2930 {
+        access_list: Default::default(),
+        chain_id: 1,
         nonce: 0,
         gas_price: 21_000_000_000,
         gas_limit: 21_000,
@@ -39,8 +39,11 @@ fn valid_test_tx() -> SeismicTransactionSigned {
         input: Default::default(),
     };
     SeismicTransactionSigned::new_unhashed(
-        SeismicTypedTransaction::Legacy(inner),
-        PqSignature::default(),
+        SeismicTypedTransaction::Eip2930(inner),
+        PqSignature::new(
+            vec![1; PqSignature::PUBLIC_KEY_LEN].into(),
+            vec![2; PqSignature::SIGNATURE_LEN].into(),
+        ),
     )
 }
 
@@ -72,8 +75,8 @@ fn corrupt_db_entry_returns_decode_error() {
         let rw_tx = db.tx_mut().expect("failed to open write tx");
         let key = RawKey::<u64>::new(tx_num);
 
-        let mut corrupt_bytes = vec![ZSTD_FLAG];
-        corrupt_bytes.extend_from_slice(&EMPTY_SIGNATURE);
+        let mut corrupt_bytes = vec![ZSTD_FLAG | (1 << 1)];
+        valid_test_tx().split().1.to_compact(&mut corrupt_bytes);
         corrupt_bytes.extend_from_slice(&[0xDE, 0xAD, 0xBE, 0xEF, 0x00, 0x01]);
         let corrupt_value = RawValue::<<TxTable as Table>::Value>::from_vec(corrupt_bytes);
 

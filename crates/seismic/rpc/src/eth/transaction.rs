@@ -410,7 +410,7 @@ impl SimTxConverter<alloy_rpc_types_eth::TransactionRequest, SeismicTransactionS
         tx_req: alloy_rpc_types_eth::TransactionRequest,
     ) -> Result<SeismicTransactionSigned, Self::Err> {
         let request: SeismicTransactionRequest = tx_req.into();
-        let Ok(tx) = request.build_typed_tx() else {
+        let Ok(tx) = request.build_simulation_tx() else {
             return Err(SeismicEthApiError::Eth(EthApiError::TransactionConversionError));
         };
 
@@ -427,7 +427,7 @@ impl SimTxConverter<SeismicTransactionRequest, SeismicTransactionSigned> for Sei
         &self,
         request: SeismicTransactionRequest,
     ) -> Result<SeismicTransactionSigned, Self::Err> {
-        let Ok(tx) = request.build_typed_tx() else {
+        let Ok(tx) = request.build_simulation_tx() else {
             return Err(SeismicEthApiError::Eth(EthApiError::TransactionConversionError));
         };
 

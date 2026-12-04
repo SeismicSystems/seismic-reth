@@ -105,6 +105,9 @@ impl SeismicTransactionSigned {
 
 impl SignerRecoverable for SeismicTransactionSigned {
     fn recover_signer(&self) -> Result<Address, RecoveryError> {
+        if !seismic_alloy_consensus::supports_pq_signature(self) {
+            return Err(alloy_consensus::crypto::RecoveryError::new());
+        }
         self.signature.recover_signer(&self.transaction.signature_hash())
     }
 
@@ -211,7 +214,14 @@ impl FromRecoveredTx<SeismicTransactionSigned> for SeismicTransaction<TxEnv> {
             }
             _ => (seismic_revm::GasPayment::Auto, false),
         };
-        let tx = Self { base, tx_hash, decryption_failed: false, signed_read, gas_payment };
+        let tx = Self {
+            base,
+            tx_hash,
+            decryption_failed: false,
+            wire_input: None,
+            signed_read,
+            gas_payment,
+        };
         tracing::debug!(%tx_hash, "converted recovered transaction");
         tx
     }
@@ -508,6 +518,11 @@ impl reth_codecs::Compact for SeismicTransactionSigned {
             SeismicTypedTransaction::from_compact(buf, transaction_type)
         };
 
+        assert!(
+            seismic_alloy_consensus::supports_pq_signature(&transaction) &&
+                !matches!(&transaction, SeismicTypedTransaction::Seismic(tx) if tx.seismic_elements.signed_read),
+            "unsupported stored transaction"
+        );
         (Self { signature, transaction, hash: Default::default() }, buf)
     }
 }

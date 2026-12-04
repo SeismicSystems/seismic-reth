@@ -97,11 +97,18 @@ pub fn resolve_seismic_call(request: SeismicCallRequest) -> Result<SeismicCall, 
             // EIP-712-signed payload as RLP bytes (with `message_version = 2`).
             // Once we have updated our clients and are sure no one is submitting via this path,
             // we can delete this arm and the `TypedData` variant entirely.
-            let req = SeismicTransactionRequest::decode_712(&typed_request)
-                .map_err(|_e| EthApiError::FailedToDecodeSignedTransaction)?;
-            // Bound the calldata before the downstream ECDH/AES decrypt — same limit as the bytes
-            // path, so the guard can't be bypassed by submitting via TypedData instead of Bytes.
-            check_signed_read_input_size(req.inner.input.input().map_or(0, |b| b.len()))?;
+            if let Some(input) = typed_request.data.message.get("input").and_then(|v| v.as_str()) {
+                check_signed_read_input_size(
+                    input.strip_prefix("0x").unwrap_or(input).len().div_ceil(2),
+                )?;
+            }
+            let signed = typed_request
+                .decode_tx()
+                .map_err(|_| EthApiError::FailedToDecodeSignedTransaction)?;
+            use alloy_eips::eip2718::Encodable2718;
+            let envelope: SeismicTxEnvelope = signed.into();
+            check_signed_read_input_size(envelope.encode_2718_len())?;
+            let req: SeismicTransactionRequest = envelope.into();
             ensure_signed_read_request(&req)?;
             Ok(SeismicCall::SignedRead(req))
         }
@@ -135,14 +142,9 @@ fn ensure_signed_read_request(request: &SeismicTransactionRequest) -> Result<(),
     Ok(())
 }
 
-/// Reject a signed read whose payload exceeds the configured size cap, before any of the unmetered
-/// decrypt crypto (decode, keccak sighash, signature verification, decapsulation, AES-GCM) runs.
-///
-/// A signed read is a transaction that skips the mempool, so we hold it to the same per-tx size
-/// limit real transactions obey (`--seismic.rpc.max-signed-read-input-bytes`, default
-/// `DEFAULT_MAX_TX_INPUT_BYTES`). Both submission paths gate on this so the bound can't be bypassed
-/// by choosing one format over the other: `len` is the raw tx size on the bytes path, the calldata
-/// size on the typed-data path.
+/// Enforce the configured signed-read byte limit before signature verification and decryption.
+/// The raw path counts the received bytes. The typed path first bounds hex calldata and then
+/// checks the reconstructed envelope, including the KEM ciphertext and PQ signature.
 fn check_signed_read_input_size(len: usize) -> Result<(), EthApiError> {
     let max = reth_node_core::args::seismic_rpc_args().max_signed_read_input_bytes;
     if len > max {
@@ -584,6 +586,19 @@ mod test {
         let data = vec![0u8; cap];
         let err = super::recover_raw_seismic_call_tx(&data).unwrap_err().to_string().to_lowercase();
         assert!(!err.contains("signed-read payload exceeds"), "{err}");
+    }
+
+    #[test]
+    fn typed_read_limit_counts_pq_signature_and_kem_fields() {
+        let SeismicCallRequest::TypedData(mut typed) = signed_seismic_request(true, true) else {
+            unreachable!()
+        };
+        let cap = reth_node_core::args::seismic_rpc_args().max_signed_read_input_bytes;
+        // Calldata alone fits. Its signed envelope exceeds the cap and must be rejected
+        // before the now-stale signature is verified.
+        typed.data.message["input"] = format!("0x{}", "00".repeat(cap)).into();
+        let err = resolve_seismic_call(SeismicCallRequest::TypedData(typed)).unwrap_err();
+        assert!(err.to_string().contains("signed-read payload exceeds"), "{err}");
     }
 
     #[test]
