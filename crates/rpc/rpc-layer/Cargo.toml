@@ -11,10 +11,11 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
-alloy-consensus.workspace = true
 alloy-primitives.workspace = true
 alloy-rpc-types-engine = { workspace = true, features = ["jwt", "serde"] }
 alloy-sol-types.workspace = true
+seismic-alloy-consensus.workspace = true
+seismic-crypto.workspace = true
 
 http.workspace = true
 http-body-util.workspace = true
