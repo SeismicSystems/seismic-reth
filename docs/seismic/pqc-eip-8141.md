@@ -13,8 +13,9 @@ Why not now:
 
 - **8141 is opt-in.** It lets existing ECDSA accounts migrate by adopting account code that
   verifies a post-quantum signature. Ethereum needs that because it has existing accounts.
-  Seismic has none before mainnet, so native signing makes every account quantum-safe at block 0
-  with no migration.
+  Seismic can require PQ signatures for native transactions starting at genesis. Contract
+  authorization, Summit finality, attestation and the enclave root-key exchange each retain
+  their own cryptographic assumptions.
 - **It is a draft.** Targeted at Hegotá, with no fork date and a shape that can still change.
   Wallets cannot support it yet. Shimming a moving spec means re-auditing each time it changes.
 - **It is a much larger diff.** A new transaction type with frames, new opcodes, account code
@@ -28,13 +29,19 @@ Why not now:
   encoded as `type ‖ rlp([fields…, public_key, signature])`. Legacy, EIP-4844 and EIP-7702 do
   not decode.
 - **Address:** `keccak256(public_key)[12..]`. Verification replaces `ecrecover`.
+- Hedged signing can produce a new transaction hash for identical fields. Rebroadcast the
+  original signed bytes when tracking the original hash.
+- Ops requests encode the public key and signature in the `X-Signature` header. The hex
+  payload alone occupies 10,522 ASCII bytes. Configure the ops proxy to accept a header
+  line of at least 16 KiB.
 - **Scheme:** ML-DSA-65 today, named only in `seismic_crypto::pq` (enclave repo); everything
   else uses the `TxSignatureScheme` alias and its length constants.
 - **Gas:** every native transaction pays `TX_SIGNATURE_GAS` (16 gas per byte of public key and
-  signature) on top of intrinsic gas and the EIP-7623 floor (seismic-revm `handler.rs`).
-- **Verify precompile:** address `0x6B`. Input `public_key ‖ signature ‖ 32-byte digest`, exact
-  length; output a 32-byte word, 1 if valid, 0 if not; flat 12,000 gas (provisional); a
-  wrong-length input errors (the call reverts).
+  signature) on top of intrinsic gas and the EIP-7623 floor. Both amounts use the signed wire
+  calldata, including ciphertext on shielded writes.
+- Precompile `0x6B` accepts `public_key ‖ signature ‖ 32-byte digest` and costs a provisional
+  12,000 gas. It returns a 32-byte word containing one for a valid signature and zero for
+  invalid signatures or malformed input. Insufficient gas fails the call.
 
 ## How 8141 accounts would map onto this
 
@@ -53,19 +60,17 @@ Points to settle when we implement it:
    its signature in frame data, already priced as calldata, plus the precompile's 12,000 gas, so
    it must not also pay the surcharge. `validate_initial_tx_gas` and the pool's
    `with_additional_intrinsic_gas` would need to skip it for that type.
-3. **Precompile error semantics.** Account code is simpler and safer if `0x6B` returns 0 for any
-   malformed input instead of reverting. Revisit before 8141 accounts depend on it, because a
-   change after launch breaks deployed accounts.
-4. **Scheme agility after launch.** Before launch, changing `TxSignatureScheme` is a one-line
-   change. After launch, accounts depend on `0x6B` verifying one fixed scheme, so a new scheme
+3. **Scheme agility after launch.** The Rust alias selects the verifier. Changing it also
+   requires coordinated SDK, genesis and test-vector changes. After launch, accounts depend on
+   `0x6B` verifying one fixed scheme, so a new scheme
    needs a new precompile address rather than a changed one. The native envelope has the same
    constraint (no scheme identifier on the wire), so a post-launch scheme change is a new
    transaction type either way.
-5. **Encrypted calldata.** 8141 frames have no `encapsulated_key`. Shielded 8141 transactions
+4. **Encrypted calldata.** 8141 frames have no `encapsulated_key`. Shielded 8141 transactions
    need either a Seismic frame variant or a rule for encrypting frame data. Until then, shielded
    writes stay on `0x4A`.
-6. **Type byte.** Check that the type byte 8141 is assigned does not collide with `0x4A`.
-7. **Mempool and DoS rules.** Validation that executes account code needs bounded verification
+5. **Type byte.** Check that the type byte 8141 is assigned does not collide with `0x4A`.
+6. **Mempool and DoS rules.** Validation that executes account code needs bounded verification
    gas and opcode restrictions. Inherit these from upstream rather than designing our own.
 
 [EIP-8141]: https://eips-wg.github.io/EIPs/8141/

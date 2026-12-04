@@ -40,11 +40,11 @@ pub fn get_network_public_key() -> Vec<u8> {
 /// The client's encapsulation to the network public key: the ciphertext that goes in the
 /// transaction and the secret that encrypts its calldata. The same pair on every call.
 pub fn get_client_encapsulation() -> (Bytes, SharedSecret) {
-    let randomness =
-        hex_literal::hex!("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f");
-    let (encapsulated_key, shared_secret) =
-        TxKem::encapsulate_derand(&get_network_public_key(), randomness).unwrap();
-    (encapsulated_key.into(), shared_secret)
+    static PAIR: std::sync::LazyLock<(Bytes, SharedSecret)> = std::sync::LazyLock::new(|| {
+        let (ciphertext, secret) = TxKem::encapsulate(&get_network_public_key()).unwrap();
+        (ciphertext.into(), secret)
+    });
+    PAIR.clone()
 }
 
 /// Get the client's signing private key
