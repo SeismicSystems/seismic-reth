@@ -148,16 +148,32 @@ mod seismic {
         }
     }
 
-    impl InMemorySize for seismic_alloy_consensus::SeismicTxEnvelope {
+    impl InMemorySize for seismic_alloy_consensus::PqSignature {
+        fn size(&self) -> usize {
+            self.public_key().len() + self.signature().len()
+        }
+    }
+
+    impl InMemorySize for seismic_alloy_consensus::SeismicSignature {
         fn size(&self) -> usize {
             match self {
-                Self::Legacy(tx) => tx.size(),
-                Self::Eip2930(tx) => tx.size(),
-                Self::Eip1559(tx) => tx.size(),
-                Self::Eip4844(tx) => tx.size(),
-                Self::Eip7702(tx) => tx.size(),
-                Self::Seismic(tx) => tx.size(),
+                Self::Ecdsa(_) => core::mem::size_of::<Signature>(),
+                Self::MlDsa65(pq) => pq.size(),
             }
+        }
+    }
+
+    impl InMemorySize for seismic_alloy_consensus::SeismicTxEnvelope {
+        fn size(&self) -> usize {
+            let (tx, sig) = match self {
+                Self::Legacy(tx) => (tx.tx().size(), core::mem::size_of::<Signature>()),
+                Self::Eip2930(tx) => (tx.tx().size(), tx.signature().size()),
+                Self::Eip1559(tx) => (tx.tx().size(), tx.signature().size()),
+                Self::Eip4844(tx) => (tx.tx().size(), core::mem::size_of::<Signature>()),
+                Self::Eip7702(tx) => (tx.tx().size(), core::mem::size_of::<Signature>()),
+                Self::Seismic(tx) => (tx.tx().size(), tx.signature().size()),
+            };
+            tx + sig + core::mem::size_of::<TxHash>()
         }
     }
 }

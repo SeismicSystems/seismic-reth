@@ -60,9 +60,11 @@ where
     /// Pre-populates the recent block hash cache from the client so that validation
     /// works immediately without a cold-start fallback.
     pub fn new(inner: EthTransactionValidator<Client, T>) -> Self {
-        // Seismic execution ignores access lists, including their intrinsic gas.
-        // Configure this here so every Seismic validator uses the same policy,
-        // while standalone Ethereum validators retain EIP-2930 charging.
+        // Seismic execution ignores access lists, including their intrinsic gas. Per-scheme
+        // signature verification gas is supplied by each pooled transaction via
+        // `EthPoolTransaction::additional_intrinsic_gas` (0 for ECDSA, 84,176 for ML-DSA-65).
+        // Configure access-list policy here so every Seismic validator uses the same policy,
+        // while standalone Ethereum validators retain Ethereum's intrinsic gas.
         let inner = inner.with_access_list_gas_charging(false);
         let mut cache = RecentBlockCache::default();
 
@@ -343,16 +345,19 @@ mod tests {
     };
     use revm::{
         context::{result::InvalidTransaction, TxEnv},
-        handler::validation::validate_initial_tx_gas,
         primitives::hardfork::SpecId,
     };
-    use seismic_revm::gas_token_registry::{
-        balance_storage_key, token_metadata_slot, GAS_TOKEN_REGISTRY, TOKEN_COUNT_SLOT,
+    use seismic_alloy_consensus::SeismicSignature;
+    use seismic_revm::{
+        gas_token_registry::{
+            balance_storage_key, token_metadata_slot, GAS_TOKEN_REGISTRY, TOKEN_COUNT_SLOT,
+        },
+        handler::{validate_initial_tx_gas_with_signature_gas, TX_SIGNATURE_GAS},
     };
 
-    const GAS_LIMIT: u64 = 100_000;
+    const GAS_LIMIT: u64 = 200_000;
     const GAS_PRICE: u128 = 10_000_000_000; // 10 gwei
-    /// Maximum gas cost of the test transaction: `GAS_LIMIT * GAS_PRICE` = 10^15 wei.
+    /// Maximum gas cost of the test transaction: `GAS_LIMIT * GAS_PRICE` = 2 * 10^15 wei.
     const GAS_COST: u128 = GAS_LIMIT as u128 * GAS_PRICE;
     /// Raw 6-decimal USDC amount that scales to exactly [`GAS_COST`] (scaling is 10^12).
     const USDC_RAW_GAS_COST: u128 = GAS_COST / 1_000_000_000_000;
@@ -429,7 +434,7 @@ mod tests {
         // dummy signature is sufficient.
         let signature = Signature::new(U256::from(1), U256::from(1), false);
         let signed: SeismicTransactionSigned =
-            SignableTransaction::into_signed(tx, signature).into();
+            SignableTransaction::<Signature>::into_signed(tx, signature).into();
         let recovered = Recovered::new_unchecked(signed, sender);
         let encoded_length = recovered.encode_2718_len();
         let pooled = SeismicPooledTransaction::new(recovered, encoded_length);
@@ -438,9 +443,11 @@ mod tests {
     }
 
     /// Compare execution and pool admission at access-list gas boundaries.
-    /// Seismic ignores access lists for both intrinsic gas and warming.
+    /// Seismic ignores access lists for both intrinsic gas and warming, and charges
+    /// signature gas per scheme (0 for ECDSA, `TX_SIGNATURE_GAS` for ML-DSA-65).
     async fn assert_access_list_intrinsic_gas_parity(
         access_list: AccessList,
+        signature: SeismicSignature,
         gas_limit: u64,
         expected_intrinsic_gas: u64,
     ) {
@@ -467,7 +474,11 @@ mod tests {
             ..Default::default()
         };
         let should_accept = gas_limit >= expected_intrinsic_gas;
-        let execution = validate_initial_tx_gas(&execution_tx, SpecId::MERCURY);
+        let execution = validate_initial_tx_gas_with_signature_gas(
+            &execution_tx,
+            SpecId::MERCURY,
+            signature.intrinsic_gas(),
+        );
         match execution {
             Ok(gas) => {
                 assert!(should_accept, "execution must reject an insufficient gas limit");
@@ -486,13 +497,13 @@ mod tests {
             .disable_balance_check()
             .build(InMemoryBlobStore::default());
         // As in the affordability tests, recovery is outside this validator.
-        let signature = Signature::new(U256::from(1), U256::from(1), false);
-        let signed: SeismicTransactionSigned = tx.into_signed(signature).into();
+        let signed: SeismicTransactionSigned =
+            SignableTransaction::<SeismicSignature>::into_signed(tx, signature).into();
         let recovered = Recovered::new_unchecked(signed, sender);
         let encoded_length = recovered.encode_2718_len();
         let pooled: SeismicPooledTransaction =
             SeismicPooledTransaction::new(recovered, encoded_length);
-        // At these limits, Ethereum accepts only the empty-list 21,000-gas control.
+        // At these limits, Ethereum's access-list charging accepts only the empty-list control.
         let eth_outcome =
             eth_validator.validate_transaction(TransactionOrigin::External, pooled.clone()).await;
         if execution_tx.access_list.is_empty() && should_accept {
@@ -525,8 +536,19 @@ mod tests {
 
     #[tokio::test]
     async fn access_list_intrinsic_gas_parity_empty_list() {
-        for gas_limit in [20_999, 21_000] {
-            assert_access_list_intrinsic_gas_parity(AccessList::default(), gas_limit, 21_000).await;
+        for (sig, intrinsic_gas) in [
+            (SeismicSignature::dummy_ecdsa(), 21_000),
+            (SeismicSignature::dummy_ml_dsa65(), 21_000 + TX_SIGNATURE_GAS),
+        ] {
+            for gas_limit in [intrinsic_gas - 1, intrinsic_gas] {
+                assert_access_list_intrinsic_gas_parity(
+                    AccessList::default(),
+                    sig.clone(),
+                    gas_limit,
+                    intrinsic_gas,
+                )
+                .await;
+            }
         }
     }
 
@@ -536,8 +558,19 @@ mod tests {
             address: Address::with_last_byte(0x43),
             storage_keys: vec![B256::ZERO],
         }]);
-        for gas_limit in [20_999, 21_000] {
-            assert_access_list_intrinsic_gas_parity(access_list.clone(), gas_limit, 21_000).await;
+        for (sig, intrinsic_gas) in [
+            (SeismicSignature::dummy_ecdsa(), 21_000),
+            (SeismicSignature::dummy_ml_dsa65(), 21_000 + TX_SIGNATURE_GAS),
+        ] {
+            for gas_limit in [intrinsic_gas - 1, intrinsic_gas] {
+                assert_access_list_intrinsic_gas_parity(
+                    access_list.clone(),
+                    sig.clone(),
+                    gas_limit,
+                    intrinsic_gas,
+                )
+                .await;
+            }
         }
     }
 

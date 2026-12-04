@@ -1,11 +1,11 @@
 //! Wire-level coverage for public balance RPCs. Internal registry gas accounting stays separate.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
-use super::integration::{setup_susdc_test_node, setup_test_node};
-use alloy_primitives::{address, Address, B256, U256};
+use super::integration::{setup_susdc_test_node, setup_test_node, token_only_signer};
+use crate::common::e2e::transfer_tx_bytes;
+use alloy_primitives::{Address, B256, U256};
 use alloy_rpc_types_eth::AccountInfo;
 use jsonrpsee::{core::client::ClientT, rpc_params};
-use reth_e2e_test_utils::transaction::TransactionTestContext;
 use reth_provider::StateProviderFactory;
 use reth_rpc_eth_api::helpers::LoadPendingBlock;
 use reth_seismic_rpc::ext::COMPATIBILITY_BALANCE;
@@ -35,7 +35,7 @@ async fn balance_modes_and_account_info_match_native_state() -> eyre::Result<()>
     let state = node.inner.provider.latest()?;
     let genesis_state = node.inner.provider.history_by_block_number(0)?;
     let contract = token.token;
-    let holder = address!("976ea74026e726554db657fa54763abd0c3a0aa9");
+    let holder = token_only_signer().address();
     assert_eq!(token.balance_at(&node, holder)?, (token.funded_amount, true));
 
     // Empty, native-funded, execution-funded SUSDC, and contract accounts get the same
@@ -109,7 +109,7 @@ async fn balance_block_selectors_after_native_balance_changes() -> eyre::Result<
         client.request("eth_getBlockByNumber", rpc_params!["latest", false]).await?;
     assert_eq!(genesis["number"], "0x0");
 
-    let tx = TransactionTestContext::transfer_tx_bytes(chain_id, wallet.inner.clone()).await;
+    let tx = transfer_tx_bytes(chain_id, wallet.inner.clone()).await;
     let tx_hash: B256 = client.request("eth_sendRawTransaction", rpc_params![tx]).await?;
     node.advance_block().await?;
     let receipt: Value = client.request("eth_getTransactionReceipt", rpc_params![tx_hash]).await?;
