@@ -1,9 +1,11 @@
-use alloy_primitives::{address, Address, Signature, B256};
+use alloy_primitives::{address, Address, Bytes, B256};
 use alloy_sol_types::{eip712_domain, sol, SolStruct};
 use http::{HeaderMap, Response, StatusCode};
 use http_body_util::BodyExt;
 use jsonrpsee_http_client::{HttpBody, HttpRequest, HttpResponse};
 use rand::RngCore;
+use seismic_alloy_consensus::PqSignature;
+use seismic_crypto::pq::{SignatureScheme, TxSignatureScheme};
 use serde::Deserialize;
 use std::{
     collections::HashMap,
@@ -41,7 +43,7 @@ sol! {
     }
 }
 
-/// Header name for the hex-encoded secp256k1 signature.
+/// Header name for the hex-encoded `public_key ‖ signature` of the request signer.
 pub const SIGNATURE_HEADER: &str = "X-Signature";
 
 /// Header name for the nonce (replay protection).
@@ -303,6 +305,12 @@ where
 
             let needs_nonce = method == "ops_getStorageAt";
             let is_get_nonce_method = method == "ops_getNonce";
+            if !needs_nonce && !is_get_nonce_method {
+                return Ok(error_response(
+                    StatusCode::BAD_REQUEST,
+                    "Unknown or unsupported ops method",
+                ));
+            }
             let nonce = if needs_nonce {
                 match extract_header(&parts.headers, NONCE_HEADER) {
                     Some(n) => Some(n.to_string()),
@@ -322,12 +330,20 @@ where
                 }
             };
 
+            // Enforce exact hex width before decoding or hashing to avoid unbounded allocations
+            // and redundant verification work on malformed headers.
+            let sig_hex = sig_hex.strip_prefix("0x").unwrap_or(&sig_hex);
+            let expected_sig_bytes =
+                TxSignatureScheme::PUBLIC_KEY_LEN + TxSignatureScheme::SIGNATURE_LEN;
+            if sig_hex.len() != expected_sig_bytes * 2 {
+                return Ok(error_response(StatusCode::BAD_REQUEST, "Invalid signature length"));
+            }
+
             // Compute the EIP-712 signing hash.
             let signing_nonce = nonce.as_deref().unwrap_or("");
             let hash = eip712_signing_hash(&body_bytes, signing_nonce, config.chain_id);
 
             // Parse the signature.
-            let sig_hex = sig_hex.strip_prefix("0x").unwrap_or(&sig_hex);
             let sig_bytes = match alloy_primitives::hex::decode(sig_hex) {
                 Ok(b) => b,
                 Err(e) => {
@@ -338,27 +354,26 @@ where
                 }
             };
 
-            let signature = match Signature::try_from(sig_bytes.as_slice()) {
-                Ok(s) => s,
-                Err(e) => {
-                    return Ok(error_response(
-                        StatusCode::BAD_REQUEST,
-                        &format!("Invalid signature: {e}"),
-                    ))
+            let Some((public_key, signature)) =
+                sig_bytes.split_at_checked(TxSignatureScheme::PUBLIC_KEY_LEN)
+            else {
+                return Ok(error_response(
+                    StatusCode::BAD_REQUEST,
+                    "Invalid signature: shorter than a public key",
+                ))
+            };
+            let signature = PqSignature::new(
+                Bytes::copy_from_slice(public_key),
+                Bytes::copy_from_slice(signature),
+            );
+
+            // Verify the signature and take the signer address from its public key.
+            let recovered_address = match signature.recover_signer(&hash) {
+                Ok(addr) => addr,
+                Err(_) => {
+                    return Ok(error_response(StatusCode::UNAUTHORIZED, "Signature recovery failed"))
                 }
             };
-
-            // Recover the signer address.
-            let recovered_address =
-                match alloy_consensus::crypto::secp256k1::recover_signer(&signature, hash) {
-                    Ok(addr) => addr,
-                    Err(_) => {
-                        return Ok(error_response(
-                            StatusCode::UNAUTHORIZED,
-                            "Signature recovery failed",
-                        ))
-                    }
-                };
 
             // If we can't read the canonical head we can't evaluate block-based
             // whitelist expiry. Fail closed with 503 rather than substituting a
@@ -390,17 +405,12 @@ where
                         "Can only query your own nonce",
                     ));
                 }
-            } else if needs_nonce {
+            } else {
                 // ops_getStorageAt: require whitelisted address.
                 config.whitelist.evict_expired(current_block);
                 if !config.whitelist.is_authorized(&recovered_address, current_block) {
                     return Ok(error_response(StatusCode::UNAUTHORIZED, "Key not whitelisted"));
                 }
-            } else {
-                return Ok(error_response(
-                    StatusCode::BAD_REQUEST,
-                    "Unknown or unsupported ops method",
-                ));
             }
 
             if needs_nonce {
