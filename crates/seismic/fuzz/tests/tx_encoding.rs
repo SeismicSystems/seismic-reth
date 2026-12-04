@@ -28,7 +28,7 @@ proptest! {
     }
 
     /// Roundtrip through EIP-2718 encoding: encode then decode must match.
-    /// Covers all tx types including EIP-4844.
+    /// Covers every transaction type Seismic accepts.
     #[test]
     fn tx_roundtrip_2718(tx in arb::<SeismicTransactionSigned>()) {
         let mut encoded = Vec::new();
@@ -52,7 +52,7 @@ proptest! {
     }
 
     /// Roundtrip through `Compact` codec (exercises zstd compression).
-    /// Covers all tx types including EIP-4844.
+    /// Covers every transaction type Seismic accepts.
     #[test]
     fn tx_roundtrip_compact(tx in arb::<SeismicTransactionSigned>()) {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

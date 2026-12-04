@@ -15,13 +15,13 @@ use alloy_json_rpc::RpcObject;
 use alloy_primitives::{Address, Bytes, B256, U256};
 use alloy_rpc_types::{
     state::{EvmOverrides, StateOverride},
-    BlockId, BlockOverrides, TransactionRequest,
+    BlockId, BlockNumberOrTag, BlockOverrides, Index, TransactionRequest,
 };
 use alloy_rpc_types_eth::{
     simulate::{SimBlock as EthSimBlock, SimulatePayload as EthSimulatePayload, SimulatedBlock},
-    AccountInfo, Bundle, EthCallResponse, StateContext,
+    AccountInfo, Block as RpcEthBlock, BlockTransactions, Bundle, EthCallResponse, StateContext,
+    Transaction as RpcEthTransaction,
 };
-use alloy_seismic_evm::secp256k1::{PublicKey, SecretKey};
 use jsonrpsee::{
     core::{async_trait, RegisterMethodError, RpcResult},
     proc_macros::rpc,
@@ -31,7 +31,7 @@ use reth_network_api::PeersInfo;
 use reth_network_peers::NodeRecord;
 use reth_primitives_traits::{Recovered, RecoveredBlock};
 use reth_rpc_eth_api::{
-    helpers::{EthCall, EthState, EthTransactions, FullEthApi},
+    helpers::{EthBlocks, EthCall, EthState, EthTransactions, FullEthApi},
     AsEthApiError, EthApiTypes, FromEthApiError, RpcBlock, RpcTypes,
 };
 use reth_rpc_eth_types::{
@@ -48,6 +48,7 @@ use seismic_alloy_rpc_types::{
     SeismicCallRequest, SeismicRawTxRequest, SeismicTransactionRequest,
     SimBlock as SeismicSimBlock, SimulatePayload as SeismicSimulatePayload,
 };
+use seismic_crypto::pq::TxDecapsulationKey;
 use serde::{Deserialize, Serialize};
 use std::{
     net::{Ipv4Addr, SocketAddr, SocketAddrV4},
@@ -69,7 +70,7 @@ pub const COMPATIBILITY_BALANCE: U256 =
 pub trait SeismicApi {
     /// Returns the network public key.
     #[method(name = "getTeePublicKey")]
-    async fn get_tee_public_key(&self) -> RpcResult<PublicKey>;
+    async fn get_tee_public_key(&self) -> RpcResult<Bytes>;
 
     /// Returns the active key epoch, its network public key, and the pending key
     /// rotation (if one is announced), so wallets can pre-fetch the next key, switch
@@ -96,7 +97,7 @@ pub struct KeyEpochInfo {
     pub activation_block: u64,
     /// The network encryption key wallets encrypt to today; identical to
     /// `seismic_getTeePublicKey`.
-    pub tee_public_key: PublicKey,
+    pub tee_public_key: Bytes,
     /// The announced-but-not-yet-activated rotation, if any.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pending_rotation: Option<PendingRotation>,
@@ -115,7 +116,7 @@ pub struct PendingRotation {
     /// The next network encryption key, present once this node has fetched it from
     /// its custodian (usually well before activation).
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub tee_public_key: Option<PublicKey>,
+    pub tee_public_key: Option<Bytes>,
 }
 
 /// Public devp2p information for a Seismic node.
@@ -146,10 +147,10 @@ impl<P: PeersInfo> SeismicApi<P> {
 
 #[async_trait]
 impl<P: PeersInfo + 'static> SeismicApiServer for SeismicApi<P> {
-    async fn get_tee_public_key(&self) -> RpcResult<PublicKey> {
+    async fn get_tee_public_key(&self) -> RpcResult<Bytes> {
         trace!(target: "rpc::seismic", "Serving seismic_getTeePublicKey");
         let (_, keys) = self.keyring.current().map_err(keyring_unavailable_error)?;
-        Ok(keys.tx_io.public_key())
+        Ok(Bytes::copy_from_slice(keys.tx_io.public_key()))
     }
 
     async fn get_key_epoch_info(&self) -> RpcResult<KeyEpochInfo> {
@@ -184,12 +185,14 @@ fn key_epoch_info(
         view.schedule.pending_after(view.head_number).map(|entry| PendingRotation {
             epoch: entry.epoch,
             activation_block: entry.activation_block,
-            tee_public_key: keyring.keys_for_epoch(entry.epoch).map(|k| k.tx_io.public_key()),
+            tee_public_key: keyring
+                .keys_for_epoch(entry.epoch)
+                .map(|k| Bytes::copy_from_slice(k.tx_io.public_key())),
         });
     Ok(KeyEpochInfo {
         current_epoch,
         activation_block,
-        tee_public_key: keys.tx_io.public_key(),
+        tee_public_key: Bytes::copy_from_slice(keys.tx_io.public_key()),
         pending_rotation,
     })
 }
@@ -270,6 +273,66 @@ pub trait EthApiOverride<B: RpcObject> {
     /// No third parameter or USDC balance lookup is supported.
     #[method(name = "getAccountInfo")]
     async fn get_account_info(&self, address: Address, block: BlockId) -> RpcResult<AccountInfo>;
+
+    /// Returns information about a block by hash.
+    ///
+    /// By default (`include_pq_signatures` omitted or `false`), ML-DSA-65 transactions in full
+    /// blocks are returned in Ethereum-compatible form (`r/s/v/yParity = "0x0"`, omitting
+    /// `signatureScheme`, `publicKey`, and `signature`) while preserving exact `hash` and `from`.
+    /// Passing `include_pq_signatures = true` includes full post-quantum signature fields.
+    #[method(name = "getBlockByHash")]
+    async fn block_by_hash(
+        &self,
+        hash: B256,
+        full: bool,
+        include_pq_signatures: Option<bool>,
+    ) -> RpcResult<Option<B>>;
+
+    /// Returns information about a block by number.
+    ///
+    /// See [`Self::block_by_hash`] for `include_pq_signatures` semantics.
+    #[method(name = "getBlockByNumber")]
+    async fn block_by_number(
+        &self,
+        number: BlockNumberOrTag,
+        full: bool,
+        include_pq_signatures: Option<bool>,
+    ) -> RpcResult<Option<B>>;
+
+    /// Returns information about a transaction by hash.
+    ///
+    /// By default (`include_pq_signatures` omitted or `false`), ML-DSA-65 transactions are
+    /// returned in Ethereum-compatible form (`r/s/v/yParity = "0x0"`, omitting PQ signature
+    /// fields) while preserving exact `hash` and `from`. Passing `include_pq_signatures = true`
+    /// includes `signatureScheme`, `publicKey`, and `signature`.
+    #[method(name = "getTransactionByHash")]
+    async fn transaction_by_hash(
+        &self,
+        hash: B256,
+        include_pq_signatures: Option<bool>,
+    ) -> RpcResult<Option<RpcEthTransaction<SeismicTxEnvelope>>>;
+
+    /// Returns information about a transaction by block hash and transaction index position.
+    ///
+    /// See [`Self::transaction_by_hash`] for `include_pq_signatures` semantics.
+    #[method(name = "getTransactionByBlockHashAndIndex")]
+    async fn transaction_by_block_hash_and_index(
+        &self,
+        hash: B256,
+        index: Index,
+        include_pq_signatures: Option<bool>,
+    ) -> RpcResult<Option<RpcEthTransaction<SeismicTxEnvelope>>>;
+
+    /// Returns information about a transaction by block number and transaction index position.
+    ///
+    /// See [`Self::transaction_by_hash`] for `include_pq_signatures` semantics.
+    #[method(name = "getTransactionByBlockNumberAndIndex")]
+    async fn transaction_by_block_number_and_index(
+        &self,
+        number: BlockNumberOrTag,
+        index: Index,
+        include_pq_signatures: Option<bool>,
+    ) -> RpcResult<Option<RpcEthTransaction<SeismicTxEnvelope>>>;
 }
 
 // Serde's struct deserializer accepts both positional arrays and named objects. Unlike
@@ -312,12 +375,12 @@ impl<Eth> EthApiExt<Eth> {
     // TODO(purpose-key rotation, spec §8): once activation enforcement lands, retry
     // AEAD failures once with the previous epoch's key within the freshness window
     // to smooth the boundary. Dead code until rotations can activate.
-    fn tx_io_sk(&self) -> Result<SecretKey, EthApiError> {
+    fn tx_io_sk(&self) -> Result<TxDecapsulationKey, EthApiError> {
         let (_, keys) = self
             .keyring
             .current()
             .map_err(|e| EthApiError::Other(Box::new(keyring_unavailable_error(e))))?;
-        Ok(keys.tx_io.secret_key())
+        Ok(keys.tx_io.secret_key().clone())
     }
 
     /// Build transaction metadata for encryption/decryption.
@@ -371,7 +434,7 @@ impl<Eth> EthApiExt<Eth> {
     fn reencrypt_revert_output<E>(
         err: E,
         seismic_tx_request: &SeismicTransactionRequest,
-        tx_io_sk: &SecretKey,
+        tx_io_sk: &TxDecapsulationKey,
     ) -> Result<E, EthApiError>
     where
         E: AsEthApiError + FromEthApiError,
@@ -396,6 +459,40 @@ impl<Eth> EthApiExt<Eth> {
             RevertError::new(encrypted),
         ))))
     }
+}
+
+/// Applies Ethereum-compatible signature redaction to an RPC transaction unless
+/// `include_pq_signatures == Some(true)`.
+///
+/// For `MlDsa65` transactions, replaces the carried signature bytes with an empty placeholder
+/// while preserving the exact `tx.hash` and recovered `from`, so JSON-RPC serialization emits
+/// only `{ r: "0x0", s: "0x0", v: "0x0", yParity: "0x0" }`. ECDSA transactions are untouched.
+pub fn apply_tx_sig_compat(
+    mut tx: RpcEthTransaction<SeismicTxEnvelope>,
+    include_pq_signatures: Option<bool>,
+) -> RpcEthTransaction<SeismicTxEnvelope> {
+    if include_pq_signatures != Some(true) {
+        let (envelope, signer) = tx.inner.into_parts();
+        tx.inner = Recovered::new_unchecked(envelope.into_eth_compat(), signer);
+    }
+    tx
+}
+
+/// Applies Ethereum-compatible signature redaction to every full transaction in an RPC block
+/// unless `include_pq_signatures == Some(true)`.
+pub fn apply_block_sig_compat<H>(
+    mut block: RpcEthBlock<RpcEthTransaction<SeismicTxEnvelope>, H>,
+    include_pq_signatures: Option<bool>,
+) -> RpcEthBlock<RpcEthTransaction<SeismicTxEnvelope>, H> {
+    if include_pq_signatures != Some(true) {
+        block.transactions = match block.transactions {
+            BlockTransactions::Full(txs) => BlockTransactions::Full(
+                txs.into_iter().map(|tx| apply_tx_sig_compat(tx, include_pq_signatures)).collect(),
+            ),
+            other => other,
+        };
+    }
+    block
 }
 
 /// Rebuilds a simulated signed-read transaction with its original ciphertext input so the
@@ -449,7 +546,7 @@ fn reconstruct_simulated_blocks<Halt>(
         {
             let response_tx = match resolve_seismic_call(call.clone())? {
                 SeismicCall::Transparent(_) => executed_tx,
-                SeismicCall::SignedRead(request) => {
+                SeismicCall::SignedRead { request, .. } => {
                     let ciphertext_input = request.inner.input.input.clone().ok_or_else(|| {
                         EthApiError::InvalidParams(
                             "signed-read simulate transaction missing input".to_string(),
@@ -485,8 +582,10 @@ where
     Eth: FullEthApi<Primitives = SeismicPrimitives> + Send + Sync + 'static,
     Eth::Error: Send + Sync + 'static,
     jsonrpsee_types::error::ErrorObject<'static>: From<Eth::Error>,
+    Eth::NetworkTypes: RpcTypes<TransactionResponse = RpcEthTransaction<SeismicTxEnvelope>>,
     <Eth::NetworkTypes as RpcTypes>::TransactionRequest: From<TransactionRequest>
         + From<SeismicTransactionRequest>
+        + From<(SeismicTransactionRequest, u64)>
         + AsRef<TransactionRequest>
         + Send
         + Sync
@@ -528,9 +627,10 @@ where
 
             for call in calls {
                 let call = resolve_seismic_call(call)?;
+                let signature_gas = call.signature_gas();
                 let plaintext_tx_req =
                     seismic_call_to_plaintext_tx(&call, &tx_io_sk, self.eth_api.provider())?;
-                prepared_calls.push(plaintext_tx_req.into());
+                prepared_calls.push((plaintext_tx_req, signature_gas).into());
             }
 
             let prepared_block =
@@ -571,7 +671,8 @@ where
             // Encrypt signed-read outputs and replace plaintext revert messages with the generic
             // form after the response block has been rebuilt with ciphertext-backed tx hashes.
             for (call_result, call) in call_results.iter_mut().zip(calls.iter()) {
-                let SeismicCall::SignedRead(request) = resolve_seismic_call(call.clone())? else {
+                let SeismicCall::SignedRead { request, .. } = resolve_seismic_call(call.clone())?
+                else {
                     continue
                 };
 
@@ -634,9 +735,10 @@ where
             let mut prepared = Vec::with_capacity(transactions.len());
             for call in transactions {
                 let call = resolve_seismic_call(call)?;
+                let signature_gas = call.signature_gas();
                 let plaintext_tx_req =
                     seismic_call_to_plaintext_tx(&call, &tx_io_sk, self.eth_api.provider())?;
-                prepared.push(plaintext_tx_req.into());
+                prepared.push((plaintext_tx_req, signature_gas).into());
             }
             prepared_bundles.push(Bundle { transactions: prepared, block_override });
         }
@@ -665,7 +767,7 @@ where
                     (SeismicCall::Transparent(_), Err(err)) => {
                         EthCallResponse { value: None, error: Some(err.to_string()) }
                     }
-                    (SeismicCall::SignedRead(request), Ok(mut value)) => {
+                    (SeismicCall::SignedRead { request, .. }, Ok(mut value)) => {
                         let sender = parse_request_sender(&request)?;
                         let metadata = Self::build_metadata(&request, sender)?;
                         value = metadata
@@ -673,7 +775,7 @@ where
                             .map_err(|e| ext_encryption_error(e.to_string()))?;
                         EthCallResponse { value: Some(value), error: None }
                     }
-                    (SeismicCall::SignedRead(request), Err(err)) => {
+                    (SeismicCall::SignedRead { request, .. }, Err(err)) => {
                         // `EthCallResponse.error` is a plain string with no `data` field, so the
                         // encrypted revert output is appended as hex; otherwise the ciphertext
                         // would be dropped and the signer couldn't decrypt the revert reason.
@@ -715,13 +817,14 @@ where
 
         let tx_io_sk = self.tx_io_sk()?;
         let call = resolve_seismic_call(request)?;
+        let signature_gas = call.signature_gas();
         let plaintext_tx_req =
             seismic_call_to_plaintext_tx(&call, &tx_io_sk, self.eth_api.provider())?;
 
         // call inner
         let result = EthCall::call(
             &self.eth_api,
-            plaintext_tx_req.into(),
+            (plaintext_tx_req, signature_gas).into(),
             block_number,
             EvmOverrides::new(state_overrides, block_overrides),
         )
@@ -729,7 +832,7 @@ where
 
         match call {
             SeismicCall::Transparent(_) => Ok(result?),
-            SeismicCall::SignedRead(request) => {
+            SeismicCall::SignedRead { request, .. } => {
                 // On revert, re-encrypt the output bytes before they reach the client: a contract's
                 // revert data can embed private state just like a successful return value can.
                 let result = match result {
@@ -794,13 +897,14 @@ where
         // spoofing that could leak private state. Signed requests (TypedData/Bytes)
         // authenticate the sender cryptographically and must be call-only.
         let call = resolve_seismic_call(request)?;
+        let signature_gas = call.signature_gas();
         let decrypted_req =
             seismic_call_to_plaintext_tx(&call, &tx_io_sk, self.eth_api.provider())?;
 
         // call inner
         let result = EthCall::estimate_gas_at(
             &self.eth_api,
-            decrypted_req.into(),
+            (decrypted_req, signature_gas).into(),
             block_number.unwrap_or_default(),
             state_override,
         )
@@ -808,7 +912,7 @@ where
 
         match call {
             SeismicCall::Transparent(_) => Ok(result?),
-            SeismicCall::SignedRead(request) => {
+            SeismicCall::SignedRead { request, .. } => {
                 // On revert, re-encrypt the output bytes before they reach the client: a contract's
                 // revert data can embed private state just like a successful return value can.
                 let result = match result {
@@ -839,6 +943,102 @@ where
     async fn get_account_info(&self, address: Address, block: BlockId) -> RpcResult<AccountInfo> {
         debug!(target: "reth-seismic-rpc::eth", ?block, "Serving seismic eth_getAccountInfo extension");
         Ok(EthState::get_account_info(&self.eth_api, address, block).await?)
+    }
+
+    async fn block_by_hash(
+        &self,
+        hash: B256,
+        full: bool,
+        include_pq_signatures: Option<bool>,
+    ) -> RpcResult<Option<RpcBlock<Eth::NetworkTypes>>> {
+        trace!(
+            target: "reth-seismic-rpc::eth",
+            ?hash,
+            ?full,
+            ?include_pq_signatures,
+            "Serving seismic eth_getBlockByHash"
+        );
+        let block = EthBlocks::rpc_block(&self.eth_api, hash.into(), full).await?;
+        Ok(block.map(|b| apply_block_sig_compat(b, include_pq_signatures)))
+    }
+
+    async fn block_by_number(
+        &self,
+        number: BlockNumberOrTag,
+        full: bool,
+        include_pq_signatures: Option<bool>,
+    ) -> RpcResult<Option<RpcBlock<Eth::NetworkTypes>>> {
+        trace!(
+            target: "reth-seismic-rpc::eth",
+            ?number,
+            ?full,
+            ?include_pq_signatures,
+            "Serving seismic eth_getBlockByNumber"
+        );
+        let block = EthBlocks::rpc_block(&self.eth_api, number.into(), full).await?;
+        Ok(block.map(|b| apply_block_sig_compat(b, include_pq_signatures)))
+    }
+
+    async fn transaction_by_hash(
+        &self,
+        hash: B256,
+        include_pq_signatures: Option<bool>,
+    ) -> RpcResult<Option<RpcEthTransaction<SeismicTxEnvelope>>> {
+        trace!(
+            target: "reth-seismic-rpc::eth",
+            ?hash,
+            ?include_pq_signatures,
+            "Serving seismic eth_getTransactionByHash"
+        );
+        let tx = EthTransactions::transaction_by_hash(&self.eth_api, hash)
+            .await?
+            .map(|tx| tx.into_transaction(self.eth_api.tx_resp_builder()))
+            .transpose()?;
+        Ok(tx.map(|t| apply_tx_sig_compat(t, include_pq_signatures)))
+    }
+
+    async fn transaction_by_block_hash_and_index(
+        &self,
+        hash: B256,
+        index: Index,
+        include_pq_signatures: Option<bool>,
+    ) -> RpcResult<Option<RpcEthTransaction<SeismicTxEnvelope>>> {
+        trace!(
+            target: "reth-seismic-rpc::eth",
+            ?hash,
+            ?index,
+            ?include_pq_signatures,
+            "Serving seismic eth_getTransactionByBlockHashAndIndex"
+        );
+        let tx = EthTransactions::transaction_by_block_and_tx_index(
+            &self.eth_api,
+            hash.into(),
+            index.into(),
+        )
+        .await?;
+        Ok(tx.map(|t| apply_tx_sig_compat(t, include_pq_signatures)))
+    }
+
+    async fn transaction_by_block_number_and_index(
+        &self,
+        number: BlockNumberOrTag,
+        index: Index,
+        include_pq_signatures: Option<bool>,
+    ) -> RpcResult<Option<RpcEthTransaction<SeismicTxEnvelope>>> {
+        trace!(
+            target: "reth-seismic-rpc::eth",
+            ?number,
+            ?index,
+            ?include_pq_signatures,
+            "Serving seismic eth_getTransactionByBlockNumberAndIndex"
+        );
+        let tx = EthTransactions::transaction_by_block_and_tx_index(
+            &self.eth_api,
+            number.into(),
+            index.into(),
+        )
+        .await?;
+        Ok(tx.map(|t| apply_tx_sig_compat(t, include_pq_signatures)))
     }
 }
 
@@ -969,16 +1169,15 @@ mod tests {
     #![allow(clippy::unwrap_used)] // test code
 
     use super::*;
-    use alloy_seismic_evm::{
-        secp256k1::{Secp256k1, SecretKey},
-        PurposeKeys,
-    };
+    use alloy_seismic_evm::PurposeKeys;
     use reth_seismic_keys::{CanonicalRotationView, RotationEntry, RotationSchedule};
+    use seismic_crypto::pq::{Kem, TxIoKeypair, TxKem};
 
     fn test_keys(seed: u8) -> PurposeKeys {
-        let sk = SecretKey::from_byte_array(&[seed; 32]).unwrap();
-        let tx_io = secp256k1::Keypair::from_secret_key(&Secp256k1::new(), &sk);
-        PurposeKeys { tx_io, rng_ikm: seismic_crypto::RngIkm::from_bytes([seed; 64]) }
+        PurposeKeys {
+            tx_io: TxIoKeypair::from_seed(&[seed; 64]),
+            rng_ikm: seismic_crypto::RngIkm::from_bytes([seed; 64]),
+        }
     }
 
     #[test]
@@ -1003,17 +1202,6 @@ mod tests {
             head_number: 100,
             schedule: before_activation.schedule.clone(),
         };
-        let client_sk = test_keys(3).tx_io.secret_key();
-        let elements = TxSeismicElements {
-            encryption_pubkey: client_sk.public_key(&Secp256k1::new()),
-            signed_read: true,
-            expires_at_block: 200,
-            ..Default::default()
-        };
-        let request: SeismicTransactionRequest =
-            TxSeismic { seismic_elements: elements, ..Default::default() }.into();
-        let request = request.from(Address::ZERO);
-        let metadata = request.metadata(Address::ZERO).unwrap();
         let plaintext = Bytes::from_static(b"private revert data");
 
         // Forward activation and a reorg back to the outgoing epoch must both
@@ -1024,17 +1212,29 @@ mod tests {
         ] {
             keyring.replace_canonical_view(start);
             let request_key = api.tx_io_sk().unwrap();
-            let request_pk = request_key.public_key(&Secp256k1::new());
+            let request_pk = keyring.current().unwrap().1.tx_io.public_key().to_vec();
+            let (encapsulated_key, shared_secret) =
+                TxSeismicElements::encapsulate(&request_pk).unwrap();
+            let elements = TxSeismicElements {
+                encapsulated_key,
+                signed_read: true,
+                expires_at_block: 200,
+                ..Default::default()
+            };
+            let request: SeismicTransactionRequest =
+                TxSeismic { seismic_elements: elements.clone(), ..Default::default() }.into();
+            let request = request.from(Address::ZERO);
+            let metadata = request.metadata(Address::ZERO).unwrap();
             let ciphertext =
-                elements.client_encrypt(&plaintext, &request_pk, &client_sk, &metadata).unwrap();
+                elements.client_encrypt(&plaintext, &shared_secret, &metadata).unwrap();
             assert_eq!(
                 metadata.decrypt_request(&request_key, &ciphertext).unwrap(),
                 plaintext.as_ref()
             );
 
             keyring.replace_canonical_view(end);
-            let current_pk = api.tx_io_sk().unwrap().public_key(&Secp256k1::new());
-            assert_ne!(request_pk, current_pk);
+            let current_key = api.tx_io_sk().unwrap();
+            assert_ne!(request_pk, keyring.current().unwrap().1.tx_io.public_key());
             let error = EthApiError::InvalidTransaction(RpcInvalidTransactionError::Revert(
                 RevertError::new(plaintext.clone()),
             ));
@@ -1047,10 +1247,13 @@ mod tests {
                 _ => panic!("expected a revert error"),
             };
             assert_eq!(
-                elements.client_decrypt(&output, &request_pk, &client_sk, &metadata).unwrap(),
+                elements.client_decrypt(&output, &shared_secret, &metadata).unwrap(),
                 plaintext
             );
-            assert!(elements.client_decrypt(&output, &current_pk, &client_sk, &metadata).is_err());
+            // The secret the current key derives from the same ciphertext does not open it.
+            let current_secret =
+                TxKem::decapsulate(&current_key, &elements.encapsulated_key).unwrap();
+            assert!(elements.client_decrypt(&output, &current_secret, &metadata).is_err());
         }
     }
 
@@ -1061,7 +1264,7 @@ mod tests {
         let info = key_epoch_info(&keyring).unwrap();
         assert_eq!(info.current_epoch, 0);
         assert_eq!(info.activation_block, 0);
-        assert_eq!(info.tee_public_key, test_keys(1).tx_io.public_key());
+        assert_eq!(info.tee_public_key.as_ref(), test_keys(1).tx_io.public_key());
         assert_eq!(info.pending_rotation, None);
     }
 
@@ -1094,7 +1297,10 @@ mod tests {
         let info = key_epoch_info(&keyring).unwrap();
         assert_eq!(info.current_epoch, 0);
         let pending = info.pending_rotation.unwrap();
-        assert_eq!(pending.tee_public_key, Some(test_keys(2).tx_io.public_key()));
+        assert_eq!(
+            pending.tee_public_key,
+            Some(Bytes::copy_from_slice(test_keys(2).tx_io.public_key()))
+        );
 
         // Past activation the rotation is current, not pending.
         keyring.replace_canonical_view(CanonicalRotationView {
@@ -1105,7 +1311,7 @@ mod tests {
         let info = key_epoch_info(&keyring).unwrap();
         assert_eq!(info.current_epoch, 1);
         assert_eq!(info.activation_block, 100);
-        assert_eq!(info.tee_public_key, test_keys(2).tx_io.public_key());
+        assert_eq!(info.tee_public_key.as_ref(), test_keys(2).tx_io.public_key());
         assert_eq!(info.pending_rotation, None);
 
         // A lower replacement head removes the orphaned rotation, not its keys.
@@ -1118,7 +1324,190 @@ mod tests {
         assert_eq!(info.current_epoch, 0);
         assert_eq!(info.activation_block, 0);
         assert_eq!(info.pending_rotation, None);
-        assert_eq!(info.tee_public_key, test_keys(1).tx_io.public_key());
+        assert_eq!(info.tee_public_key.as_ref(), test_keys(1).tx_io.public_key());
         assert!(keyring.keys_for_epoch(1).is_some());
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+mod eth_compat_signature_rpc_tests {
+    use super::*;
+    use alloy_consensus::{SignableTransaction, TxEip1559};
+    use alloy_primitives::{hex, Signature, TxKind};
+    use alloy_rpc_types_eth::Header as RpcHeader;
+    use reth_seismic_test_utils::{get_signing_address, get_signing_private_key};
+    use seismic_alloy_consensus::{SeismicSignature, ML_DSA_65_SCHEME_NAME};
+
+    fn make_pq_rpc_tx() -> (RpcEthTransaction<SeismicTxEnvelope>, B256, Address, Bytes, Bytes) {
+        let sk = get_signing_private_key();
+        let sender = get_signing_address();
+        let tx = TxEip1559 {
+            chain_id: 5124,
+            nonce: 7,
+            gas_limit: 120_000,
+            max_fee_per_gas: 2_000_000_000,
+            max_priority_fee_per_gas: 1_000_000_000,
+            to: TxKind::Call(Address::repeat_byte(0x42)),
+            value: U256::from(1234u64),
+            ..Default::default()
+        };
+        let sighash = <TxEip1559 as SignableTransaction<SeismicSignature>>::signature_hash(&tx);
+        let sig = SeismicSignature::ml_dsa65_sign(&sk, &sighash);
+        let pq = sig.as_ml_dsa65().unwrap().clone();
+        let signed = SignableTransaction::<SeismicSignature>::into_signed(tx, sig);
+        let expected_hash = *signed.hash();
+        let envelope = SeismicTxEnvelope::Eip1559(signed);
+        let rpc_tx = RpcEthTransaction {
+            inner: Recovered::new_unchecked(envelope, sender),
+            block_hash: Some(B256::repeat_byte(0xaa)),
+            block_number: Some(10),
+            transaction_index: Some(0),
+            effective_gas_price: Some(1_000_000_000),
+        };
+        (rpc_tx, expected_hash, sender, pq.public_key().clone(), pq.signature().clone())
+    }
+
+    fn make_ecdsa_rpc_tx() -> (RpcEthTransaction<SeismicTxEnvelope>, B256, Address, Signature) {
+        let sender = Address::repeat_byte(0x11);
+        let tx = TxEip1559 {
+            chain_id: 5124,
+            nonce: 3,
+            gas_limit: 21_000,
+            max_fee_per_gas: 2_000_000_000,
+            max_priority_fee_per_gas: 1_000_000_000,
+            to: TxKind::Call(Address::repeat_byte(0x42)),
+            value: U256::from(99u64),
+            ..Default::default()
+        };
+        let sig = Signature::new(U256::from(0x1234u64), U256::from(0x5678u64), true);
+        let signed = SignableTransaction::<Signature>::into_signed(tx, sig);
+        let expected_hash = *signed.hash();
+        let envelope = SeismicTxEnvelope::from(signed);
+        let rpc_tx = RpcEthTransaction {
+            inner: Recovered::new_unchecked(envelope, sender),
+            block_hash: Some(B256::repeat_byte(0xaa)),
+            block_number: Some(10),
+            transaction_index: Some(1),
+            effective_gas_price: Some(1_000_000_000),
+        };
+        (rpc_tx, expected_hash, sender, sig)
+    }
+
+    fn assert_pq_redacted_json(
+        val: &serde_json::Value,
+        expected_hash: B256,
+        expected_from: Address,
+    ) {
+        assert_eq!(val["hash"], serde_json::json!(expected_hash));
+        assert_eq!(val["from"], serde_json::json!(expected_from));
+        assert_eq!(val["r"], "0x0");
+        assert_eq!(val["s"], "0x0");
+        assert_eq!(val["v"], "0x0");
+        assert_eq!(val["yParity"], "0x0");
+        assert!(val.get("signatureScheme").is_none(), "default JSON must omit signatureScheme");
+        assert!(val.get("publicKey").is_none(), "default JSON must omit publicKey");
+        assert!(val.get("signature").is_none(), "default JSON must omit signature");
+    }
+
+    fn assert_pq_full_json(
+        val: &serde_json::Value,
+        expected_hash: B256,
+        expected_from: Address,
+        expected_pk: &Bytes,
+        expected_sig: &Bytes,
+    ) {
+        assert_eq!(val["hash"], serde_json::json!(expected_hash));
+        assert_eq!(val["from"], serde_json::json!(expected_from));
+        assert_eq!(val["r"], "0x0");
+        assert_eq!(val["s"], "0x0");
+        assert_eq!(val["v"], "0x0");
+        assert_eq!(val["yParity"], "0x0");
+        assert_eq!(val["signatureScheme"], ML_DSA_65_SCHEME_NAME);
+        assert_eq!(val["publicKey"], format!("0x{}", hex::encode(expected_pk)));
+        assert_eq!(val["signature"], format!("0x{}", hex::encode(expected_sig)));
+    }
+
+    fn assert_ecdsa_json(
+        val: &serde_json::Value,
+        expected_hash: B256,
+        expected_from: Address,
+        expected_sig: Signature,
+    ) {
+        assert_eq!(val["hash"], serde_json::json!(expected_hash));
+        assert_eq!(val["from"], serde_json::json!(expected_from));
+        assert_eq!(val["r"], format!("{:#x}", expected_sig.r()));
+        assert_eq!(val["s"], format!("{:#x}", expected_sig.s()));
+        assert_eq!(val["v"], "0x1");
+        assert_eq!(val["yParity"], "0x1");
+        assert!(val.get("signatureScheme").is_none());
+        assert!(val.get("publicKey").is_none());
+        assert!(val.get("signature").is_none());
+    }
+
+    #[test]
+    fn tx_sig_compat_default_redacts_pq_and_opt_in_includes_full_pq() {
+        let (pq_tx, pq_hash, pq_from, pq_pk, pq_sig) = make_pq_rpc_tx();
+        let (ecdsa_tx, ecdsa_hash, ecdsa_from, ecdsa_sig) = make_ecdsa_rpc_tx();
+
+        for mode in [None, Some(false)] {
+            let redacted = apply_tx_sig_compat(pq_tx.clone(), mode);
+            let json = serde_json::to_value(&redacted).unwrap();
+            assert_pq_redacted_json(&json, pq_hash, pq_from);
+
+            let ecdsa_out = apply_tx_sig_compat(ecdsa_tx.clone(), mode);
+            let ecdsa_json = serde_json::to_value(&ecdsa_out).unwrap();
+            assert_ecdsa_json(&ecdsa_json, ecdsa_hash, ecdsa_from, ecdsa_sig);
+        }
+
+        let full_pq = apply_tx_sig_compat(pq_tx, Some(true));
+        let full_pq_json = serde_json::to_value(&full_pq).unwrap();
+        assert_pq_full_json(&full_pq_json, pq_hash, pq_from, &pq_pk, &pq_sig);
+
+        let full_ecdsa = apply_tx_sig_compat(ecdsa_tx, Some(true));
+        let full_ecdsa_json = serde_json::to_value(&full_ecdsa).unwrap();
+        assert_ecdsa_json(&full_ecdsa_json, ecdsa_hash, ecdsa_from, ecdsa_sig);
+    }
+
+    #[test]
+    fn block_sig_compat_transforms_full_blocks_and_preserves_hash_only_blocks() {
+        let (pq_tx, pq_hash, pq_from, pq_pk, pq_sig) = make_pq_rpc_tx();
+        let (ecdsa_tx, ecdsa_hash, ecdsa_from, ecdsa_sig) = make_ecdsa_rpc_tx();
+
+        let full_block: RpcEthBlock<
+            RpcEthTransaction<SeismicTxEnvelope>,
+            RpcHeader<alloy_consensus::Header>,
+        > = RpcEthBlock {
+            header: RpcHeader::default(),
+            uncles: vec![],
+            transactions: BlockTransactions::Full(vec![pq_tx, ecdsa_tx]),
+            withdrawals: None,
+        };
+
+        for mode in [None, Some(false)] {
+            let out = apply_block_sig_compat(full_block.clone(), mode);
+            let json = serde_json::to_value(&out).unwrap();
+            assert_pq_redacted_json(&json["transactions"][0], pq_hash, pq_from);
+            assert_ecdsa_json(&json["transactions"][1], ecdsa_hash, ecdsa_from, ecdsa_sig);
+        }
+
+        let out_full = apply_block_sig_compat(full_block, Some(true));
+        let json_full = serde_json::to_value(&out_full).unwrap();
+        assert_pq_full_json(&json_full["transactions"][0], pq_hash, pq_from, &pq_pk, &pq_sig);
+        assert_ecdsa_json(&json_full["transactions"][1], ecdsa_hash, ecdsa_from, ecdsa_sig);
+
+        let hashes_block: RpcEthBlock<
+            RpcEthTransaction<SeismicTxEnvelope>,
+            RpcHeader<alloy_consensus::Header>,
+        > = RpcEthBlock {
+            header: RpcHeader::default(),
+            uncles: vec![],
+            transactions: BlockTransactions::Hashes(vec![pq_hash, ecdsa_hash]),
+            withdrawals: None,
+        };
+        for mode in [None, Some(false), Some(true)] {
+            let out = apply_block_sig_compat(hashes_block.clone(), mode);
+            assert_eq!(out.transactions, BlockTransactions::Hashes(vec![pq_hash, ecdsa_hash]));
+        }
     }
 }

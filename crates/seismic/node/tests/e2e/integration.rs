@@ -13,14 +13,20 @@ use super::common::gas_tokens::{
     Receipt as FixtureReceipt, TokenFixture, TokenKind, TokenTestContext,
 };
 use crate::common::{
-    e2e::{ensure_mock_purpose_keys, setup, SeismicTestNode},
+    e2e::{ensure_mock_purpose_keys, setup, SeismicTestNode, Wallet},
     rpc::get_nonce,
 };
-use alloy_consensus::{proofs::calculate_transaction_root, Transaction as _, TxEnvelope};
+use alloy_consensus::{
+    proofs::calculate_transaction_root, SignableTransaction, Transaction as _, TxEip1559,
+    TxEip4844, TxEip7702, TxLegacy,
+};
 use alloy_dyn_abi::EventExt;
-use alloy_eips::eip2718::Encodable2718;
+use alloy_eips::{
+    eip2718::Encodable2718,
+    eip7702::{Authorization, SignedAuthorization},
+};
 use alloy_json_abi::{Event, EventParam};
-use alloy_network::{EthereumWallet, ReceiptResponse, TransactionBuilder, TransactionResponse};
+use alloy_network::{ReceiptResponse, TransactionBuilder, TransactionResponse};
 use alloy_primitives::{
     aliases::{B96, U96},
     hex,
@@ -33,11 +39,9 @@ use alloy_rpc_types::{
     Block, Header, TransactionInput, TransactionRequest,
 };
 use alloy_rpc_types_eth::Bundle;
-use alloy_signer_local::PrivateKeySigner;
 use alloy_sol_types::{sol, SolCall, SolValue};
 use core::str::FromStr;
 use jsonrpsee::{core::client::ClientT, http_client::HttpClientBuilder, rpc_params};
-use reth_e2e_test_utils::wallet::Wallet;
 use reth_rpc_eth_api::EthApiClient;
 use reth_seismic_primitives::{SeismicBlock, SeismicTransactionSigned};
 use reth_seismic_rpc::{
@@ -47,12 +51,14 @@ use reth_seismic_rpc::{
 use reth_seismic_test_utils::{
     client_decrypt, get_plaintext, get_signed_read_seismic_metadata, get_signed_seismic_call_bytes,
     get_signed_seismic_call_typed_data, get_signed_seismic_tx_bytes,
-    get_unsigned_legacy_tx_request, get_unsigned_seismic_call_request,
+    get_unsigned_eip2930_tx_request, get_unsigned_seismic_call_request,
     get_unsigned_seismic_tx_request, sign_tx,
 };
-use seismic_alloy_consensus::SeismicTxEnvelope;
+use seismic_alloy_consensus::{SeismicSignature, SeismicTxEnvelope, SeismicTypedTransaction};
 use seismic_alloy_network::{
-    reth::builder::seismic_reth_tx_builder, wallet::SeismicWallet, SeismicReth,
+    reth::builder::seismic_reth_tx_builder,
+    wallet::{PqSigner, SeismicWallet},
+    SeismicReth,
 };
 use seismic_alloy_provider::{
     test_utils::ContractTestContext, SeismicProviderBuilder, SignedProviderExt,
@@ -62,6 +68,7 @@ use seismic_alloy_rpc_types::{
     SimulatePayload,
 };
 use seismic_crypto::aes_decrypt;
+use seismic_revm::handler::TX_SIGNATURE_GAS;
 
 const PRECOMPILES_TEST_SET_AES_KEY_SELECTOR: &str = "a0619040"; // setAESKey(suint256)
 const PRECOMPILES_TEST_ENCRYPTED_LOG_SELECTOR: &str = "28696e36"; // submitMessage(bytes)
@@ -80,7 +87,7 @@ async fn get_recent_block_hash(client: &jsonrpsee::http_client::HttpClient) -> B
 
 /// Helper function to create a regular (non-seismic) deployment transaction
 async fn get_signed_deploy_tx_bytes(
-    wallet: impl Into<EthereumWallet> + Clone,
+    wallet: PqSigner,
     nonce: u64,
     chain_id: u64,
     deploy_bytecode: Bytes,
@@ -98,15 +105,12 @@ async fn get_signed_deploy_tx_bytes(
         ..Default::default()
     };
 
-    let eth_wallet: EthereumWallet = wallet.into();
-    let tx_envelope = tx.build(&eth_wallet).await.expect("Failed to build transaction");
-
-    TxEnvelope::encoded_2718(&tx_envelope).into()
+    sign_tx(wallet, tx.into()).await.encoded_2718().into()
 }
 
 /// Helper function to create a regular (non-seismic) call transaction.
 async fn get_signed_call_tx_bytes(
-    wallet: impl Into<EthereumWallet> + Clone,
+    wallet: PqSigner,
     nonce: u64,
     chain_id: u64,
     to: Address,
@@ -125,10 +129,7 @@ async fn get_signed_call_tx_bytes(
         ..Default::default()
     };
 
-    let eth_wallet: EthereumWallet = wallet.into();
-    let tx_envelope = tx.build(&eth_wallet).await.expect("Failed to build transaction");
-
-    TxEnvelope::encoded_2718(&tx_envelope).into()
+    sign_tx(wallet, tx.into()).await.encoded_2718().into()
 }
 
 /// Sets up a single in-process Seismic node for testing and returns the node,
@@ -158,7 +159,7 @@ pub(super) async fn setup_test_node() -> eyre::Result<(
 }
 
 /// Start with an empty registry, then deploy, mint and register real SUSDC through execution.
-/// Anvil account #6 keeps zero native balance; no token balance is seeded in genesis.
+/// The token-only account keeps zero native balance; no token balance is seeded in genesis.
 pub(super) async fn setup_susdc_test_node() -> eyre::Result<(
     SeismicTestNode,
     jsonrpsee::http_client::HttpClient,
@@ -463,7 +464,7 @@ async fn rpc_test_gas_and_call_variants(
     // NB: eth_createAccessList is intentionally not exercised here — it is disabled on Seismic
     // as a state-introspection side channel (see node.rs and test_create_access_list_disabled).
 
-    let is_odd_tx_request = get_unsigned_legacy_tx_request(
+    let is_odd_tx_request = get_unsigned_eip2930_tx_request(
         &wallet.inner,
         get_nonce(client, wallet.inner.address()).await,
         TxKind::Call(contract_addr),
@@ -777,8 +778,7 @@ async fn test_seismic_precompiles_end_to_end() -> eyre::Result<()> {
     let output = provider.seismic_call_raw(SendableTx::Builder(tx_req)).await.unwrap();
 
     // Locally decrypt to cross-check
-    let secp_private = secp256k1::SecretKey::from_slice(private_key.as_ref()).unwrap();
-    let aes_key: &[u8; 32] = &secp_private.secret_bytes()[0..32].try_into().unwrap();
+    let aes_key: &[u8; 32] = &private_key.0;
     let nonce: [u8; 12] = decoded.indexed[0].abi_encode_packed().try_into().unwrap();
     let decrypted_locally =
         aes_decrypt(aes_key.into(), &ciphertext, nonce).expect("AES decryption failed");
@@ -1474,15 +1474,16 @@ async fn test_eth_simulate_v1_rejects_code_override() -> eyre::Result<()> {
     Ok(())
 }
 
-/// Anvil account #6 has zero native balance and is funded with SUSDC by explicit bootstrap.
-fn token_only_signer() -> PrivateKeySigner {
-    "0x92db14e403b83dfe3df233f83dfa3a0d7096f21ca9b0d6d6b8d88b2b4ec1564e".parse().unwrap()
+/// The account seeded with Anvil key #6 has zero native balance and is funded with SUSDC by
+/// explicit bootstrap.
+pub(super) fn token_only_signer() -> PqSigner {
+    PqSigner::from_seed(&hex!("92db14e403b83dfe3df233f83dfa3a0d7096f21ca9b0d6d6b8d88b2b4ec1564e"))
 }
 
 /// `gas_price` is not part of the seismic-encrypted envelope, so mutating it post-encryption is
 /// safe.
 async fn get_signed_seismic_tx_bytes_with_gas_price(
-    sk_wallet: &PrivateKeySigner,
+    sk_wallet: &PqSigner,
     nonce: u64,
     to: TxKind,
     chain_id: u64,
@@ -2041,7 +2042,7 @@ async fn test_registered_susdc_only_transfer_e2e() -> eyre::Result<()> {
     let estimate =
         EthApiOverrideClient::<Block>::estimate_gas(&client, estimate_bytes.into(), None, None)
             .await?;
-    assert!(estimate > U256::from(21_000), "real transfer code must execute");
+    assert!(estimate > U256::from(21_000 + TX_SIGNATURE_GAS), "real transfer code must execute");
     assert_eq!(
         token.balance_at(&node, signer.address())?,
         before,
@@ -2591,7 +2592,7 @@ async fn get_block_number(client: &jsonrpsee::http_client::HttpClient) -> u64 {
 /// stale after a couple of blocks. Calldata stays encrypted — freshness is checked before
 /// decryption.
 async fn get_expiring_seismic_tx_bytes(
-    wallet: &PrivateKeySigner,
+    wallet: &PqSigner,
     nonce: u64,
     to: TxKind,
     chain_id: u64,
@@ -2614,11 +2615,11 @@ async fn get_expiring_seismic_tx_bytes(
 }
 
 /// Build a plain value-transfer tx, used to fill a nonce gap.
-async fn get_plain_transfer_bytes(wallet: &PrivateKeySigner, nonce: u64, chain_id: u64) -> Bytes {
+async fn get_plain_transfer_bytes(wallet: &PqSigner, nonce: u64, chain_id: u64) -> Bytes {
     let tx = TransactionRequest {
         from: None,
         to: Some(TxKind::Call(Address::random())),
-        gas: Some(21000),
+        gas: Some(21_000 + TX_SIGNATURE_GAS),
         max_fee_per_gas: Some(20e9 as u128),
         max_priority_fee_per_gas: Some(1e9 as u128),
         value: Some(U256::from(1)),
@@ -2626,9 +2627,7 @@ async fn get_plain_transfer_bytes(wallet: &PrivateKeySigner, nonce: u64, chain_i
         chain_id: Some(chain_id),
         ..Default::default()
     };
-    let eth_wallet: EthereumWallet = wallet.clone().into();
-    let envelope = tx.build(&eth_wallet).await.expect("failed to build transfer tx");
-    TxEnvelope::encoded_2718(&envelope).into()
+    sign_tx(wallet.clone(), tx.into()).await.encoded_2718().into()
 }
 
 /// Returns whether `eth_getTransactionByHash` knows `hash` (pool or chain). Inspects the raw JSON
@@ -2825,5 +2824,94 @@ async fn test_eth_get_balance_compatibility_default() -> eyre::Result<()> {
     .unwrap();
     assert_eq!(info_2arg.balance, native, "2-arg eth_getAccountInfo defaults to native");
 
+    Ok(())
+}
+
+/// Signs `tx` with `signer` using ML-DSA-65 and returns the raw EIP-2718 bytes.
+fn pq_signed_bytes<T>(signer: &PqSigner, tx: T) -> Bytes
+where
+    T: SignableTransaction<SeismicSignature> + Into<SeismicTypedTransaction>,
+{
+    let signature = SeismicSignature::MlDsa65(signer.sign_hash(&tx.signature_hash()));
+    reth_seismic_primitives::SeismicTransactionSigned::new_unhashed(tx.into(), signature)
+        .encoded_2718()
+        .into()
+}
+
+/// `eth_sendRawTransaction` rejects post-quantum signatures on ECDSA-only transaction types
+/// (legacy, EIP-4844, and EIP-7702), while accepting PQ-signed EIP-1559 transactions.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_send_raw_transaction_rejects_pq_on_ecdsa_only_types() -> eyre::Result<()> {
+    let (mut node, client, chain_id, wallet, _tasks) = setup_test_node().await?;
+    let signer = &wallet.inner;
+    let gas_limit = 21_000 + TX_SIGNATURE_GAS;
+    let (max_fee_per_gas, max_priority_fee_per_gas) = (20e9 as u128, 1e9 as u128);
+    let to = Address::random();
+
+    let transfer = TxEip1559 {
+        chain_id,
+        gas_limit,
+        max_fee_per_gas,
+        max_priority_fee_per_gas,
+        to: TxKind::Call(to),
+        ..Default::default()
+    };
+    let legacy = TxLegacy {
+        chain_id: Some(chain_id),
+        gas_limit,
+        gas_price: max_fee_per_gas,
+        to: TxKind::Call(to),
+        ..Default::default()
+    };
+    let blob = TxEip4844 {
+        chain_id,
+        gas_limit,
+        max_fee_per_gas,
+        max_priority_fee_per_gas,
+        to,
+        blob_versioned_hashes: vec![B256::with_last_byte(1)],
+        max_fee_per_blob_gas: 1,
+        ..Default::default()
+    };
+    let set_code = TxEip7702 {
+        chain_id,
+        gas_limit: gas_limit + 25_000,
+        max_fee_per_gas,
+        max_priority_fee_per_gas,
+        to,
+        authorization_list: vec![SignedAuthorization::new_unchecked(
+            Authorization { chain_id: U256::from(chain_id), address: to, nonce: 0 },
+            0,
+            U256::from(1),
+            U256::from(1),
+        )],
+        ..Default::default()
+    };
+
+    for (name, raw) in [
+        ("legacy", pq_signed_bytes(signer, legacy)),
+        ("EIP-4844", pq_signed_bytes(signer, blob)),
+        ("EIP-7702", pq_signed_bytes(signer, set_code)),
+    ] {
+        let error = EthApiOverrideClient::<Block>::send_raw_transaction(&client, raw.into())
+            .await
+            .expect_err(name);
+        assert!(
+            error.to_string().contains("failed to decode signed transaction"),
+            "{name}: {error}"
+        );
+    }
+
+    // The same transfer under a post-quantum signature is mined.
+    let tx_hash = EthApiOverrideClient::<Block>::send_raw_transaction(
+        &client,
+        pq_signed_bytes(signer, transfer).into(),
+    )
+    .await?;
+    node.advance_block().await?;
+    let receipt: serde_json::Value =
+        client.request("eth_getTransactionReceipt", rpc_params![tx_hash]).await?;
+    assert_eq!(receipt["status"], "0x1");
+    assert_eq!(receipt["from"], serde_json::json!(signer.address()));
     Ok(())
 }

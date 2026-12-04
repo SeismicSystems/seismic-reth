@@ -19,7 +19,7 @@ use reth_payload_primitives::PayloadTypes;
 use reth_primitives_traits::SealedBlock;
 use reth_seismic_node::engine::SeismicEngineTypes;
 use reth_seismic_primitives::{SeismicBlock, SeismicTransactionSigned};
-use reth_seismic_test_utils::{get_unsigned_legacy_tx_request, sign_tx};
+use reth_seismic_test_utils::{get_unsigned_eip2930_tx_request, sign_tx};
 use std::time::Duration;
 
 /// A block containing a transaction signed for a different chain must be rejected by
@@ -38,11 +38,11 @@ async fn test_new_payload_rejects_wrong_chain_id_tx() -> Result<()> {
     // pre-execution consensus check and actually reaches transaction execution.
     let empty = node.new_payload().await?;
 
-    // A legacy transaction signed for a *different* chain, from a genesis-funded account
+    // An EIP-2930 transaction signed for a *different* chain, from a genesis-funded account
     // at nonce 0. The local txpool would reject this outright; a Byzantine proposer
     // bypasses the pool by placing it directly into a payload.
     let wrong_chain_id = wallet.chain_id + 1;
-    let req = get_unsigned_legacy_tx_request(
+    let req = get_unsigned_eip2930_tx_request(
         &wallet.inner,
         0,
         TxKind::Call(Address::random()),

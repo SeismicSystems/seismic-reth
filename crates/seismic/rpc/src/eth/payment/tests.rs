@@ -373,7 +373,7 @@ fn permitted_native_override_is_used_and_storage_overrides_stay_forbidden() {
 #[test]
 fn simulated_block_snapshot_executes_plaintext_signed_reads_but_live_and_replay_do_not() {
     use alloy_consensus::{transaction::Recovered, SignableTransaction};
-    use alloy_primitives::{Bytes, Signature, TxKind};
+    use alloy_primitives::{Bytes, TxKind};
     use reth_evm::{
         block::BlockExecutorFactory, eth::EthBlockExecutionCtx, execute::BlockExecutor,
         ConfigureEvm,
@@ -381,7 +381,8 @@ fn simulated_block_snapshot_executes_plaintext_signed_reads_but_live_and_replay_
     use reth_seismic_evm::SeismicEvmConfig;
     use reth_seismic_primitives::SeismicTransactionSigned;
     use revm::database::{InMemoryDB, State};
-    use seismic_alloy_consensus::{TxSeismic, TxSeismicElements};
+    use seismic_alloy_consensus::{SeismicSignature, TxSeismic, TxSeismicElements};
+    use seismic_revm::handler::TX_SIGNATURE_GAS;
     use std::sync::Arc;
     let live = SeismicEvmConfig::new(
         reth_seismic_chainspec::SEISMIC_MAINNET.clone(),
@@ -410,7 +411,7 @@ fn simulated_block_snapshot_executes_plaintext_signed_reads_but_live_and_replay_
             ]))),
         );
         let mut fixture = MockDb::default();
-        fixture.register(0, TOKEN, 1, 18, U256::from(100_000).into());
+        fixture.register(0, TOKEN, 1, 18, U256::from(1_000_000).into());
         for ((address, key), value) in fixture.slots {
             db.insert_account_storage(address, key, value).unwrap();
         }
@@ -431,22 +432,25 @@ fn simulated_block_snapshot_executes_plaintext_signed_reads_but_live_and_replay_
         };
         let mut executor = config.executor_factory.create_executor(evm, context);
         executor.apply_pre_execution_changes().unwrap();
-        let transaction: SeismicTransactionSigned = TxSeismic {
-            chain_id: reth_chainspec::EthChainSpec::chain_id(config.chain_spec().as_ref()),
-            gas_price: 1,
-            gas_limit: 30_000,
-            to: TxKind::Call(OTHER),
-            input: Bytes::from_static(b"plaintext"),
-            gas_payment: seismic_alloy_consensus::GasPayment::Token(TOKEN),
-            seismic_elements: TxSeismicElements {
-                signed_read,
-                expires_at_block: expires,
-                ..Default::default()
-            },
-            ..Default::default()
-        }
-        .into_signed(Signature::new(U256::from(1), U256::from(2), false))
-        .into();
+        let transaction: SeismicTransactionSigned =
+            SignableTransaction::<SeismicSignature>::into_signed(
+                TxSeismic {
+                    chain_id: reth_chainspec::EthChainSpec::chain_id(config.chain_spec().as_ref()),
+                    gas_price: 1,
+                    gas_limit: 30_000 + TX_SIGNATURE_GAS,
+                    to: TxKind::Call(OTHER),
+                    input: Bytes::from_static(b"plaintext"),
+                    gas_payment: seismic_alloy_consensus::GasPayment::Token(TOKEN),
+                    seismic_elements: TxSeismicElements {
+                        signed_read,
+                        expires_at_block: expires,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+                SeismicSignature::dummy_ml_dsa65(),
+            )
+            .into();
         let mut success = None;
         let result = executor.execute_transaction_with_result_closure(
             Recovered::new_unchecked(transaction, CALLER),
@@ -465,7 +469,7 @@ fn simulated_block_snapshot_executes_plaintext_signed_reads_but_live_and_replay_
         if expected.is_some() {
             assert!(
                 state.storage(TOKEN, balance_storage_key(CALLER, ROOT)).unwrap().value <
-                    U256::from(100_000)
+                    U256::from(1_000_000)
             );
         }
     }
@@ -482,7 +486,7 @@ fn signed_request_conversion_and_simulation_use_the_exact_selected_token() {
 
     let mut request: SeismicTransactionRequest = TxSeismic {
         gas_payment: seismic_alloy_consensus::GasPayment::Token(TOKEN),
-        gas_limit: 30_000,
+        gas_limit: 30_000 + seismic_revm::handler::TX_SIGNATURE_GAS,
         gas_price: 1,
         to: alloy_primitives::TxKind::Call(OTHER),
         seismic_elements: TxSeismicElements { signed_read: true, ..Default::default() },
@@ -503,7 +507,7 @@ fn signed_request_conversion_and_simulation_use_the_exact_selected_token() {
     );
     db.insert_account_info(TOKEN, AccountInfo { nonce: 1, ..Default::default() });
     let mut fixture = MockDb::default();
-    fixture.register(0, TOKEN, 1, 18, U256::from(100_000).into());
+    fixture.register(0, TOKEN, 1, 18, U256::from(1_000_000).into());
     for ((address, key), value) in fixture.slots {
         db.insert_account_storage(address, key, value).unwrap();
     }
@@ -515,7 +519,7 @@ fn signed_request_conversion_and_simulation_use_the_exact_selected_token() {
     assert_eq!(result.state[&CALLER].info.balance, U256::from(1_000_000));
     assert!(
         result.state[&TOKEN].storage[&balance_storage_key(CALLER, ROOT)].present_value.value <
-            U256::from(100_000)
+            U256::from(1_000_000)
     );
     // Native can pay, but strict token selection still debits the token. The
     // transaction body has no code; this is not a simulation-only asset hint.
