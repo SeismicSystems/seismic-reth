@@ -305,6 +305,12 @@ where
 
             let needs_nonce = method == "ops_getStorageAt";
             let is_get_nonce_method = method == "ops_getNonce";
+            if !needs_nonce && !is_get_nonce_method {
+                return Ok(error_response(
+                    StatusCode::BAD_REQUEST,
+                    "Unknown or unsupported ops method",
+                ));
+            }
             let nonce = if needs_nonce {
                 match extract_header(&parts.headers, NONCE_HEADER) {
                     Some(n) => Some(n.to_string()),
@@ -324,12 +330,20 @@ where
                 }
             };
 
+            // Enforce exact hex width before decoding or hashing to avoid unbounded allocations
+            // and redundant verification work on malformed headers.
+            let sig_hex = sig_hex.strip_prefix("0x").unwrap_or(&sig_hex);
+            let expected_sig_bytes =
+                TxSignatureScheme::PUBLIC_KEY_LEN + TxSignatureScheme::SIGNATURE_LEN;
+            if sig_hex.len() != expected_sig_bytes * 2 {
+                return Ok(error_response(StatusCode::BAD_REQUEST, "Invalid signature length"));
+            }
+
             // Compute the EIP-712 signing hash.
             let signing_nonce = nonce.as_deref().unwrap_or("");
             let hash = eip712_signing_hash(&body_bytes, signing_nonce, config.chain_id);
 
             // Parse the signature.
-            let sig_hex = sig_hex.strip_prefix("0x").unwrap_or(&sig_hex);
             let sig_bytes = match alloy_primitives::hex::decode(sig_hex) {
                 Ok(b) => b,
                 Err(e) => {
@@ -391,17 +405,12 @@ where
                         "Can only query your own nonce",
                     ));
                 }
-            } else if needs_nonce {
+            } else {
                 // ops_getStorageAt: require whitelisted address.
                 config.whitelist.evict_expired(current_block);
                 if !config.whitelist.is_authorized(&recovered_address, current_block) {
                     return Ok(error_response(StatusCode::UNAUTHORIZED, "Key not whitelisted"));
                 }
-            } else {
-                return Ok(error_response(
-                    StatusCode::BAD_REQUEST,
-                    "Unknown or unsupported ops method",
-                ));
             }
 
             if needs_nonce {
