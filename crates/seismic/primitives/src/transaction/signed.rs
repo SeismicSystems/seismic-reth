@@ -177,15 +177,10 @@ macro_rules! impl_from_seismic_signed {
     };
 }
 
-impl_from_seismic_signed!(
-    TxLegacy,
-    TxEip2930,
-    TxEip1559,
-    TxEip4844,
-    TxEip7702,
-    TxSeismic,
-    SeismicTypedTransaction
-);
+// Legacy, EIP-4844 and EIP-7702 transactions are ECDSA-only and convert through
+// `impl_from_ecdsa_signed!` alone, so no infallible conversion can attach an ML-DSA-65 signature
+// to them.
+impl_from_seismic_signed!(TxEip2930, TxEip1559, TxSeismic, SeismicTypedTransaction);
 
 impl From<SeismicTxEnvelope> for SeismicTransactionSigned {
     fn from(value: SeismicTxEnvelope) -> Self {
