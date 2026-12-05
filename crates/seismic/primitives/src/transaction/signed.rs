@@ -20,6 +20,8 @@ use core::{
 use derive_more::{AsRef, Deref};
 #[cfg(any(test, feature = "reth-codec"))]
 use proptest as _;
+#[cfg(feature = "reth-codec")]
+use reth_codecs::Compact;
 use reth_primitives_traits::{
     sync::OnceLock, transaction::signed::RecoveryError, InMemorySize, SignedTransaction,
     SignerRecoverable,
@@ -175,15 +177,10 @@ macro_rules! impl_from_seismic_signed {
     };
 }
 
-impl_from_seismic_signed!(
-    TxLegacy,
-    TxEip2930,
-    TxEip1559,
-    TxEip4844,
-    TxEip7702,
-    TxSeismic,
-    SeismicTypedTransaction
-);
+// Legacy, EIP-4844 and EIP-7702 transactions are ECDSA-only and convert through
+// `impl_from_ecdsa_signed!` alone, so no infallible conversion can attach an ML-DSA-65 signature
+// to them.
+impl_from_seismic_signed!(TxEip2930, TxEip1559, TxSeismic, SeismicTypedTransaction);
 
 impl From<SeismicTxEnvelope> for SeismicTransactionSigned {
     fn from(value: SeismicTxEnvelope) -> Self {
@@ -537,7 +534,35 @@ impl reth_codecs::Compact for SeismicTransactionSigned {
 
         let sig_bit = bitflags & 1;
         let (signature, buf) = SeismicSignature::from_compact(buf, sig_bit);
+        let (transaction, buf) = Self::compact_body(buf, bitflags);
 
+        assert!(Self::is_storable(&transaction, &signature), "unsupported stored transaction");
+        (Self { signature, transaction, hash: Default::default() }, buf)
+    }
+
+    /// Fallible decode for DB and static-file rows. A malformed signature (unknown scheme tag,
+    /// truncation, wrong length prefix) or a signature the transaction type cannot carry returns
+    /// `None` without panicking. Only the transaction body still goes through the panicking
+    /// upstream decoders, so the unwind boundary is kept around that part alone.
+    #[cfg(feature = "std")]
+    fn try_from_compact(buf: &[u8], _len: usize) -> Option<(Self, &[u8])> {
+        let (&bitflags, buf) = buf.split_first()?;
+        let bitflags = bitflags as usize;
+
+        let (signature, buf) = SeismicSignature::try_from_compact(buf, bitflags & 1)?;
+        let (transaction, buf) =
+            std::panic::catch_unwind(|| Self::compact_body(buf, bitflags)).ok()?;
+
+        Self::is_storable(&transaction, &signature)
+            .then(|| (Self { signature, transaction, hash: Default::default() }, buf))
+    }
+}
+
+#[cfg(feature = "reth-codec")]
+impl SeismicTransactionSigned {
+    /// Decodes the transaction body that follows the signature in a compact row. `bitflags` is
+    /// the row's leading flags byte.
+    fn compact_body(buf: &[u8], bitflags: usize) -> (SeismicTypedTransaction, &[u8]) {
         let zstd_bit = bitflags >> 3;
         // zstd path: the tx body is decoded from a *separate* decompressed buffer, so we can't
         // cheaply tell how many bytes of the original (compressed) `buf` the frame occupied. We
@@ -545,7 +570,7 @@ impl reth_codecs::Compact for SeismicTransactionSigned {
         // reth's `TransactionSigned`/`OpTypedTransaction` Compact impls, and is sound because a
         // compressed tx is always the terminal field of its enclosing record, so the returned
         // remainder is never read.
-        let (transaction, buf) = if zstd_bit != 0 {
+        if zstd_bit != 0 {
             if cfg!(feature = "std") {
                 reth_zstd_compressors::TRANSACTION_DECOMPRESSOR.with(|decompressor| {
                     let mut decompressor = decompressor.borrow_mut();
@@ -572,14 +597,14 @@ impl reth_codecs::Compact for SeismicTransactionSigned {
         } else {
             let transaction_type = bitflags >> 1;
             SeismicTypedTransaction::from_compact(buf, transaction_type)
-        };
+        }
+    }
 
-        assert!(
-            seismic_alloy_consensus::supports_signature(&transaction, &signature) &&
-                !matches!(&transaction, SeismicTypedTransaction::Seismic(tx) if tx.seismic_elements.signed_read),
-            "unsupported stored transaction"
-        );
-        (Self { signature, transaction, hash: Default::default() }, buf)
+    /// Whether a stored row may pair `transaction` with `signature`: the scheme must be
+    /// admissible for the transaction type, and signed reads are never stored.
+    fn is_storable(transaction: &SeismicTypedTransaction, signature: &SeismicSignature) -> bool {
+        seismic_alloy_consensus::supports_signature(transaction, signature) &&
+            !matches!(transaction, SeismicTypedTransaction::Seismic(tx) if tx.seismic_elements.signed_read)
     }
 }
 
@@ -722,7 +747,9 @@ mod tests {
     use proptest::proptest;
     use proptest_arbitrary_interop::arb;
     use reth_codecs::Compact;
+    use seismic_alloy_consensus::PqSignature;
     use seismic_revm::transaction::abstraction::SeismicTxTr;
+    use std::{cell::Cell, sync::Once};
 
     #[test]
     fn recover_signer_test() {
@@ -988,6 +1015,123 @@ mod tests {
                 }
             }
         }
+    }
+
+    thread_local! {
+        static PANICS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// Runs `f` and returns its result with the number of panics raised on this thread while it
+    /// ran, including panics that a `catch_unwind` swallowed.
+    fn count_panics<R>(f: impl FnOnce() -> R) -> (R, usize) {
+        static HOOK: Once = Once::new();
+        HOOK.call_once(|| {
+            let previous = std::panic::take_hook();
+            std::panic::set_hook(Box::new(move |info| {
+                PANICS.with(|panics| panics.set(panics.get() + 1));
+                previous(info);
+            }));
+        });
+        let before = PANICS.with(Cell::get);
+        let out = f();
+        (out, PANICS.with(Cell::get) - before)
+    }
+
+    fn compact_row(signed: &SeismicTransactionSigned) -> Vec<u8> {
+        let mut row = Vec::new();
+        signed.to_compact(&mut row);
+        row
+    }
+
+    /// Bytes a stored ML-DSA-65 row spends on the flags byte, the scheme tag and the two
+    /// length-prefixed signature parts, i.e. everything in front of the transaction body.
+    const PQ_ROW_SIGNATURE_END: usize =
+        2 + 4 + PqSignature::PUBLIC_KEY_LEN + 4 + PqSignature::SIGNATURE_LEN;
+
+    /// A stored seismic transaction row whose ML-DSA-65 signature part is rebuilt with the given
+    /// scheme tag and length prefixes; the flags byte and transaction body are valid.
+    fn pq_compact_row(tag: u8, public_key_prefix: usize, signature_prefix: usize) -> Vec<u8> {
+        let valid = compact_row(&seismic_signed_tx(false, TxKind::Create, Bytes::new()));
+        let (head, body) = valid.split_at(PQ_ROW_SIGNATURE_END);
+        let mut row = vec![*head.first().unwrap(), tag];
+        row.extend((public_key_prefix as u32).to_be_bytes());
+        row.extend(vec![1; PqSignature::PUBLIC_KEY_LEN]);
+        row.extend((signature_prefix as u32).to_be_bytes());
+        row.extend(vec![2; PqSignature::SIGNATURE_LEN]);
+        row.extend(body);
+        row
+    }
+
+    #[test]
+    fn try_from_compact_roundtrips_both_schemes_without_panicking() {
+        for sig in [dummy_pq_signature(), dummy_ecdsa_signature()] {
+            // One input below and one above the zstd threshold.
+            for input_len in [1, 64] {
+                let signed = seismic_signed_tx_with_sig(
+                    false,
+                    TxKind::Create,
+                    Bytes::from(vec![0x24; input_len]),
+                    sig.clone(),
+                );
+                let row = compact_row(&signed);
+                let (decoded, panics) =
+                    count_panics(|| SeismicTransactionSigned::try_from_compact(&row, row.len()));
+                assert_eq!(decoded.unwrap().0, signed);
+                assert_eq!(panics, 0);
+                assert_eq!(SeismicTransactionSigned::from_compact(&row, row.len()).0, signed);
+            }
+        }
+    }
+
+    #[test]
+    fn try_from_compact_rejects_bad_signatures_without_panicking() {
+        let (pk_len, sig_len) = (PqSignature::PUBLIC_KEY_LEN, PqSignature::SIGNATURE_LEN);
+        let valid = pq_compact_row(0x01, pk_len, sig_len);
+        assert!(
+            SeismicTransactionSigned::try_from_compact(&valid, valid.len()).is_some(),
+            "the row builder must produce a decodable row when nothing is corrupted"
+        );
+
+        let pq_on_legacy = compact_row(&SeismicTransactionSigned::new_unhashed(
+            SeismicTypedTransaction::Legacy(TxLegacy::default()),
+            dummy_pq_signature(),
+        ));
+        let rows = [
+            ("empty row", Vec::new()),
+            ("flags byte only", valid.iter().copied().take(1).collect()),
+            ("unknown signature tag", pq_compact_row(0xff, pk_len, sig_len)),
+            ("short public key length prefix", pq_compact_row(0x01, pk_len - 1, sig_len)),
+            ("long public key length prefix", pq_compact_row(0x01, pk_len + 1, sig_len)),
+            ("wrong signature length prefix", pq_compact_row(0x01, pk_len, sig_len + 1)),
+            (
+                "truncated inside the public key",
+                valid.iter().copied().take(PQ_ROW_SIGNATURE_END - sig_len - 5).collect(),
+            ),
+            (
+                "truncated inside the signature",
+                valid.iter().copied().take(PQ_ROW_SIGNATURE_END - 1).collect(),
+            ),
+            ("ML-DSA-65 on a legacy transaction", pq_on_legacy),
+        ];
+        for (name, row) in rows {
+            let (decoded, panics) =
+                count_panics(|| SeismicTransactionSigned::try_from_compact(&row, row.len()));
+            assert!(decoded.is_none(), "{name} must not decode");
+            assert_eq!(panics, 0, "{name} must be rejected without unwinding");
+        }
+    }
+
+    #[test]
+    fn try_from_compact_contains_body_decoder_panics() {
+        // A well-formed ECDSA signature in front of a zstd-flagged body that is not a zstd frame:
+        // only the upstream body decoder is left to panic, and the row still decodes to `None`.
+        let mut row = vec![0b1000, 0x00];
+        row.extend([1; 64]);
+        row.extend([0xff; 16]);
+        let (decoded, panics) =
+            count_panics(|| SeismicTransactionSigned::try_from_compact(&row, row.len()));
+        assert!(decoded.is_none());
+        assert_eq!(panics, 1);
     }
 
     /// Build the EIP-2718 bytes of a signed seismic tx with the given `signed_read`/`to`.
