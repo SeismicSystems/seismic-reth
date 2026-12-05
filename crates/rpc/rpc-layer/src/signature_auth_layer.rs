@@ -1,11 +1,11 @@
-use alloy_primitives::{address, Address, Bytes, B256};
+use alloy_primitives::{address, Address, B256};
 use alloy_sol_types::{eip712_domain, sol, SolStruct};
 use http::{HeaderMap, Response, StatusCode};
 use http_body_util::{BodyExt, LengthLimitError, Limited};
 use jsonrpsee_http_client::{HttpBody, HttpRequest, HttpResponse};
 use rand::RngCore;
-use seismic_alloy_consensus::PqSignature;
-use seismic_crypto::pq::{SignatureScheme, TxSignatureScheme};
+use seismic_alloy_consensus::address_from_public_key;
+use seismic_crypto::pq::{MlDsa65, SignatureScheme};
 use serde::Deserialize;
 use std::{
     collections::HashMap,
@@ -344,8 +344,7 @@ where
             // Enforce exact hex width before decoding or hashing to avoid unbounded allocations
             // and redundant verification work on malformed headers.
             let sig_hex = sig_hex.strip_prefix("0x").unwrap_or(&sig_hex);
-            let expected_sig_bytes =
-                TxSignatureScheme::PUBLIC_KEY_LEN + TxSignatureScheme::SIGNATURE_LEN;
+            let expected_sig_bytes = MlDsa65::PUBLIC_KEY_LEN + MlDsa65::SIGNATURE_LEN;
             if sig_hex.len() != expected_sig_bytes * 2 {
                 return Ok(error_response(StatusCode::BAD_REQUEST, "Invalid signature length"));
             }
@@ -361,23 +360,17 @@ where
                 }
             };
 
-            let Some((public_key, signature)) =
-                sig_bytes.split_at_checked(TxSignatureScheme::PUBLIC_KEY_LEN)
+            let Some((public_key, signature)) = sig_bytes.split_at_checked(MlDsa65::PUBLIC_KEY_LEN)
             else {
                 return Ok(error_response(
                     StatusCode::BAD_REQUEST,
                     "Invalid signature: shorter than a public key",
                 ))
             };
-            let signature = PqSignature::new(
-                Bytes::copy_from_slice(public_key),
-                Bytes::copy_from_slice(signature),
-            );
-
             // The signer is the address of the supplied public key. It is checked against the
             // whitelist before the signature is verified, so a caller without a whitelisted key
             // cannot make the node hash the body and run an ML-DSA-65 verification.
-            let recovered_address = signature.signer();
+            let recovered_address = address_from_public_key(public_key);
 
             // If we can't read the canonical head we can't evaluate block-based
             // whitelist expiry. Fail closed with 503 rather than substituting a
@@ -400,7 +393,7 @@ where
             // Verify the signature over the EIP-712 signing hash under that key.
             let signing_nonce = nonce.as_deref().unwrap_or("");
             let hash = eip712_signing_hash(&body_bytes, signing_nonce, config.chain_id);
-            if signature.recover_signer(&hash).is_err() {
+            if !MlDsa65::verify(public_key, hash.as_slice(), signature) {
                 return Ok(error_response(StatusCode::UNAUTHORIZED, "Signature recovery failed"));
             }
 
@@ -498,6 +491,7 @@ fn parse_address_param(value: Option<&serde_json::Value>, field: &str) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+    use seismic_alloy_consensus::PqSignature;
     use std::{
         convert::Infallible,
         future::{ready, Ready},
@@ -544,8 +538,12 @@ mod tests {
 
     /// Signs `body` and `nonce` as an ops request with the key derived from `seed`.
     fn sign(seed: u8, body: &[u8], nonce: &str) -> PqSignature {
-        let key = TxSignatureScheme::signing_key_from_seed(&[seed; 32]);
-        PqSignature::sign(&key, &eip712_signing_hash(body, nonce, CHAIN_ID))
+        let key = MlDsa65::signing_key_from_seed(&[seed; 32]);
+        let digest = eip712_signing_hash(body, nonce, CHAIN_ID);
+        PqSignature::new(
+            MlDsa65::public_key(&key).into(),
+            MlDsa65::sign(&key, digest.as_slice()).into(),
+        )
     }
 
     /// Sends `body` through the layer and returns the status and body of the response.
