@@ -201,6 +201,10 @@ We have modified several RPC endpoints to support shielded features:
     -   **`eth_estimateGas`**:
         -   Accepts three types of shielded transaction format:
             -   `TransactionRequest`: Standard transaction call request with additional fields. Since this format of request is unsigned, `msg.sender` is overridden to `None`
+        -   A signed request is metered on the ciphertext it signs (intrinsic gas, the EIP-7623 floor and the EIP-3860 initcode limit), as the pool and block execution meter the transaction. The same holds for signed `eth_call`, `eth_callMany` and `eth_simulateV1`. See [Gas estimates for shielded requests](pqc-audit.md#gas-estimates-for-shielded-requests).
+    -   **Endpoints that return transaction objects**:
+        -   ML-DSA-65 transactions are returned in the Ethereum-compatible redacted form (`r/s/v/yParity = "0x0"`, exact `hash` and `from`) on every endpoint, subscription and filter.
+        -   `eth_getBlockByHash`, `eth_getBlockByNumber`, `eth_getTransactionByHash`, `eth_getTransactionByBlockHashAndIndex` and `eth_getTransactionByBlockNumberAndIndex` take an optional trailing `includePqSignatures`; `true` adds `signatureScheme`, `pqPublicKey` and `pqSignature`. See [`includePqSignatures`](pqc-audit.md#includepqsignatures).
 
 -   **SeismicAPI RPC Endpoints**
 
