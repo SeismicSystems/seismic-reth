@@ -141,7 +141,7 @@ pub fn get_signed_seismic_tx(recent_block_hash: B256) -> SeismicTransactionSigne
     let sender = get_signing_address();
     let tx = get_seismic_tx(sender, recent_block_hash);
     let signature = sign_seismic_tx(&tx, &signing_sk);
-    SignableTransaction::<SeismicSignature>::into_signed(tx, signature).into()
+    SignableTransaction::<SeismicSignature>::into_signed(tx, signature).try_into().unwrap()
 }
 
 /// Get the encoding of a signed seismic transaction

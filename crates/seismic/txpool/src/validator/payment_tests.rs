@@ -133,7 +133,9 @@ fn pooled(selector: SignedGasPayment, value: U256) -> SeismicPooledTransaction {
     };
     tx.seismic_elements.expires_at_block = u64::MAX;
     let signed: SeismicTransactionSigned =
-        SignableTransaction::<SeismicSignature>::into_signed(tx, full_width_pq_signature()).into();
+        SignableTransaction::<SeismicSignature>::into_signed(tx, full_width_pq_signature())
+            .try_into()
+            .unwrap();
     let recovered = Recovered::new_unchecked(signed, sender());
     let len = recovered.encode_2718_len();
     SeismicPooledTransaction::new(recovered, len)
@@ -169,7 +171,9 @@ fn with_nonce_and_price(
     tx.nonce = nonce;
     tx.gas_price = gas_price;
     let signed: SeismicTransactionSigned =
-        SignableTransaction::<SeismicSignature>::into_signed(tx, full_width_pq_signature()).into();
+        SignableTransaction::<SeismicSignature>::into_signed(tx, full_width_pq_signature())
+            .try_into()
+            .unwrap();
     let encoded_length = signed.encode_2718_len();
     SeismicPooledTransaction::new(Recovered::new_unchecked(signed, sender()), encoded_length)
 }
@@ -828,11 +832,8 @@ async fn shielded_zero_public_balance_is_eligible_when_maximum_fee_is_zero() {
         ..Default::default()
     };
     tx.seismic_elements.expires_at_block = u64::MAX;
-    let signed: SeismicTransactionSigned = SignableTransaction::<SeismicSignature>::into_signed(
-        tx,
-        SeismicSignature::dummy_ml_dsa65(),
-    )
-    .into();
+    let signed =
+        SeismicTransactionSigned::new_unhashed(tx.into(), SeismicSignature::dummy_ml_dsa65());
     let recovered = Recovered::new_unchecked(signed, sender());
     let len = recovered.encode_2718_len();
     let validator = validator(client);
