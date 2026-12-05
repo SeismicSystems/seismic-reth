@@ -27,6 +27,15 @@ fn deterministic_payment_errors_skip_dependent_nonces() {
     }
 }
 
+/// A post-quantum signature on an inadmissible transaction shape is a per-transaction
+/// invalidity: the builder skips the sender's sequence instead of aborting the payload.
+#[test]
+fn pq_signature_inadmissibility_skips_dependent_nonces() {
+    let error = block_error(InvalidTransaction::PqSignatureNotSupported);
+    assert!(error.as_validation().is_some());
+    assert!(matches!(invalidates_dependents(error), Ok(true)));
+}
+
 #[test]
 fn low_nonce_skips_only_that_transaction() {
     assert!(matches!(
