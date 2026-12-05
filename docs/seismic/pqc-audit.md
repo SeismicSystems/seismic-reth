@@ -14,7 +14,7 @@ The `pqc-opt` stack extends the post-quantum execution stack below so Seismic su
 | Storage codecs (MDBX) | `Compact` for `SeismicSignature` prefixes a 1-byte scheme tag (`0x00` + 64-byte compact ECDSA with parity in `sig_bit`; `0x01` + length-prefixed ML-DSA-65 public key and signature with `sig_bit = 0`). The fallible `try_from_compact` of `SeismicSignature` and `SeismicTransactionSigned` returns `None` for an unknown tag, a truncated or mis-prefixed signature, a wrong width, or a signature the transaction type cannot carry, and DB reads report that as `DatabaseError::Decode` without panicking. A corrupt transaction body still reaches the upstream panicking decoders and is caught by `catch_unwind` at the same boundary. |
 | Dev genesis | `dev.json` and `dev_no_contracts.json` pre-fund both the 20 PQ dev accounts (retaining `0x477ab7ff4f9935af0efb95ed25ddb0fdc8227d2d` as a token-only holder in `dev.json`) and the first 10 standard Anvil/Foundry ECDSA dev accounts. `dev.json` also funds two governance addresses with the same balance: `0xbe4e8867456df63a917746fa59246636095791ff`, which owns the registries, and `0xd412c5ecd343e264381ff15afc0ad78a67b79f35`, which owned them before it and no longer administers anything. |
 | Ops HTTP authentication | Ops HTTP authentication (`X-Signature`) remains **ML-DSA-65 only** (`public_key ‖ signature`, 10,522 hex chars), enforcing exact hex width and method allow-listing before decoding or signature verification. Request bodies are limited to 64 KiB, and the key's address is checked against the whitelist before its signature is verified. |
-| Cross-language wire vectors | `crates/seismic/primitives/testdata/pq-vectors.json` verifies all 5 Rust↔TypeScript vectors: `shieldedWrite` (PQ `0x4A`), `signedRead` (PQ `0x4A`), `pqEip1559` (PQ `0x02`), `ecdsaShieldedWrite` (ECDSA `0x4A` + ML-KEM-768), and `ecdsaEip1559` (ECDSA `0x02`). |
+| Cross-language wire vectors | `crates/seismic/primitives/testdata/pq-vectors.json` verifies the original five Rust↔TypeScript vectors: `shieldedWrite` (PQ `0x4A`), `signedRead` (PQ `0x4A`), `pqEip1559` (PQ `0x02`), `ecdsaShieldedWrite` (ECDSA `0x4A` + ML-KEM-768), and `ecdsaEip1559` (ECDSA `0x02`). The companion `pq-typed-writes.json` covers EIP-712 v2 token-paid shielded CREATE and an ECDSA shielded write with an authorization. |
 
 ### `includePqSignatures`
 
@@ -34,10 +34,25 @@ The pool and block execution meter a shielded (`0x4A`) transaction on its signed
 - SDKs do not add a plaintext-to-ciphertext delta to the node's estimate. The estimate is for the signed-read twin of a write. The write itself has a ciphertext of the same length but different bytes, so its zero and non-zero byte counts can differ slightly. `seismic_alloy_consensus::WireGas` gives the intrinsic gas and floor of a wire input, and the final limit is `max(estimate + max(0, intrinsic(write) - intrinsic(twin)), pool_minimum(write))`.
 - The ciphertext is 16 bytes longer than the calldata (the AES-GCM tag). A signed create whose initcode is within 16 bytes of the EIP-3860 limit fails to estimate, as the same transaction is refused by the pool and in a block.
 
+### Standard Ethereum clients on the PQ devnet
+
+- The node clears the caller and value on unsigned simulations. An unsigned gas estimate for
+  a payable constructor requiring a positive value can revert even when the signed deployment
+  succeeds with an explicit gas limit. Sender-sensitive Seismic calls require authentication.
+- By default `eth_getBalance` returns a fixed wallet-compatibility balance. The optional
+  `native: true` parameter requests the actual native balance.
+- Seismic ignores EIP-2930 access-list entries for gas and warming. A plain ECDSA transfer
+  with one address in its list used 21,000 gas.
+- go-ethereum v1.17.11 `ethclient` recomputes the transaction hash using the redacted signature
+  fields. Its `tx.Hash()` differs from the node's canonical hash for PQ EIP-1559 transactions.
+  A full block containing a Seismic `0x4A` transaction fails to decode in that client.
+- The ECDSA transaction codec includes type `0x03`. Submitting a standard blob transaction and
+  sidecar with Cast returned `-32602` on this node. The Seismic pool has no sidecar support,
+  and Summit currently supplies an empty list of expected blob versioned hashes to the engine.
+
 ### Known limitations and open decisions
 
 - The enclave root-key join handshake still wraps the root under secp256k1 ECDH; it is not post-quantum.
-- go-ethereum's `ethclient` recomputes a different hash for ML-DSA-65 `0x01` and `0x02` transactions.
 - Transaction signing, precompile `0x6B` and ops authentication all use an empty FIPS 204 context, so there is no domain separation between them at the signature layer.
 
 ## Follow-up on `cdai__pqc-codex`

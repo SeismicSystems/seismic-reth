@@ -19,15 +19,14 @@ Why not now:
   executed during validation, a separate fee payer, and mempool rules to bound validation cost.
   The native change only extends the signature container with a scheme-tagged PQ variant.
 - **It has no place for Seismic's encrypted calldata.** Type `0x4A` would still be needed.
-- **Ethereum compatibility is already preserved.** Under `pqc-opt`, existing ECDSA wallets,
-  indexers, and tools work out of the box (including Legacy, EIP-2930, EIP-1559, EIP-4844,
-  EIP-7702, and ECDSA-signed `0x4A` shielded transactions), while Seismic SDKs default to
-  ML-DSA-65 accounts from day one.
+- **Existing ECDSA wire formats are preserved.** Standard wallets can submit legacy, EIP-2930
+  and EIP-1559 transfers. Client support for blob sidecars, full blocks containing Seismic
+  transactions and sender-sensitive simulations has limitations. [Devnet compatibility results](pqc-audit.md#standard-ethereum-clients-on-the-pq-devnet)
 
 ## What exists today
 
 - **Dual signature container (`SeismicSignature`):**
-  - **ECDSA (`Ecdsa(Signature)`):** accepted on all 6 transaction types (`Legacy`, `EIP-2930`,
+  - **ECDSA (`Ecdsa(Signature)`):** supported by the codec for all six transaction types (`Legacy`, `EIP-2930`,
     `EIP-1559`, `EIP-4844`, `EIP-7702`, `Seismic 0x4A`) using standard Ethereum trailing RLP
     `[v/y_parity, r, s]`. Address is standard `keccak256(uncompressed_pubkey[1..])[12..]`.
   - **ML-DSA-65 (`MlDsa65(PqSignature)`):** accepted on `EIP-2930`, `EIP-1559`, and `Seismic
