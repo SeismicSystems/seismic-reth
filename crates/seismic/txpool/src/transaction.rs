@@ -261,7 +261,9 @@ mod tests {
                 tx.seismic_elements.message_version = message_version;
                 let signature = sign_seismic_tx(&tx, &key);
                 let signed: SeismicTransactionSigned =
-                    SignableTransaction::<SeismicSignature>::into_signed(tx, signature).into();
+                    SignableTransaction::<SeismicSignature>::into_signed(tx, signature)
+                        .try_into()
+                        .unwrap();
                 let original = signed.clone().try_into_recovered().unwrap();
                 assert_eq!(original.signer(), sender);
                 let pool_tx: SeismicPooledTransaction =
@@ -308,7 +310,9 @@ mod tests {
             tx.seismic_elements.signed_read = true;
             let signature = sign_seismic_tx(&tx, &key);
             let signed: SeismicTransactionSigned =
-                SignableTransaction::<SeismicSignature>::into_signed(tx, signature).into();
+                SignableTransaction::<SeismicSignature>::into_signed(tx, signature)
+                    .try_into()
+                    .unwrap();
             let wire = signed.encoded_2718();
             assert!(SeismicTxEnvelope::<alloy_consensus::TxEip4844>::decode_2718(
                 &mut wire.as_slice()
