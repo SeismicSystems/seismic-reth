@@ -31,8 +31,10 @@ Why not now:
     `EIP-1559`, `EIP-4844`, `EIP-7702`, `Seismic 0x4A`) using standard Ethereum trailing RLP
     `[v/y_parity, r, s]`. Address is standard `keccak256(uncompressed_pubkey[1..])[12..]`.
   - **ML-DSA-65 (`MlDsa65(PqSignature)`):** accepted on `EIP-2930`, `EIP-1559`, and `Seismic
-    0x4A` (with empty `authorization_list`), encoded with a 1-byte scheme tag (`0x01`) as
-    `type ‖ rlp([fields…, 0x01, public_key, signature])`. Address is
+    0x4A` (with empty `authorization_list`). The signature is one trailing nested RLP list that
+    starts with a 1-byte scheme tag (`0x01`):
+    `type ‖ rlp([fields…, [0x01, public_key, signature]])`. A flat tail
+    (`…, 0x01, public_key, signature`) does not decode. Address is
     `keccak256(public_key)[12..]`.
 - **Ethereum-compatible JSON-RPC default:** `eth_getBlockByHash`, `eth_getBlockByNumber`,
   `eth_getTransactionByHash`, `eth_getTransactionByBlockHashAndIndex`, and
@@ -46,8 +48,13 @@ Why not now:
 - **Ops HTTP authentication:** stays ML-DSA-65 only. Ops requests encode `public_key ‖
   signature` in the `X-Signature` header (10,522 ASCII hex bytes). Configure the ops proxy to
   accept a header line of at least 16 KiB.
-- **Scheme isolation:** ML-DSA-65 is named only in `seismic_crypto::pq` (enclave repo);
-  everything else uses the `TxSignatureScheme` alias and its length constants.
+- **Scheme coupling:** `seismic_crypto::pq` (enclave repo) defines the scheme and the
+  `TxSignatureScheme` alias with its length constants, but ML-DSA-65 is also named concretely
+  outside it: throughout seismic-alloy (`SeismicSignature::MlDsa65`, `ML_DSA_65_SCHEME_ID`,
+  `ML_DSA_65_SIGNATURE_GAS`, the `"ml-dsa-65"` JSON scheme name) and in about 15 seismic-reth
+  source files (Compact tag, RPC, txpool, tests). Precompile `0x6B` is bound to ML-DSA-65 and
+  its key and signature widths. Adding or replacing a scheme therefore needs a new wire scheme
+  id, Compact tag and enum variant with their call sites, and a new precompile address.
 - **Per-transaction gas:** `SeismicSignature::intrinsic_gas()` charges `0` for ECDSA (`21,000`
   base transfer) and `84,176` (`ML_DSA_65_SIGNATURE_GAS`, 16 gas per byte of public key and
   signature, `105,176` base transfer) for ML-DSA-65, applied identically in txpool admission
