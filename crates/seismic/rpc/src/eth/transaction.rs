@@ -785,7 +785,8 @@ mod test {
         let signed: SeismicTransactionSigned = SignableTransaction::<
             seismic_alloy_consensus::SeismicSignature,
         >::into_signed(tx, signature)
-        .into();
+        .try_into()
+        .unwrap();
 
         // Encode to raw bytes
         let mut encoded = Vec::new();

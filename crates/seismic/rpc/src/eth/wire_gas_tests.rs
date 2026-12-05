@@ -143,7 +143,8 @@ fn signed_read(scheme: Scheme, to: TxKind, chain_id: u64) -> SignedRead {
     let ciphertext = client_encrypt(&tx.metadata(sender).unwrap(), &plaintext).unwrap();
     tx.input = ciphertext.clone();
     let signature = scheme.sign(&tx);
-    let signed = SignableTransaction::<SeismicSignature>::into_signed(tx, signature).into();
+    let signed =
+        SignableTransaction::<SeismicSignature>::into_signed(tx, signature).try_into().unwrap();
     SignedRead { sender, plaintext, ciphertext, signed }
 }
 
