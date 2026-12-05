@@ -82,7 +82,7 @@ pub const SEISMIC_TESTNET_GENESIS_HASH: B256 =
 /// `seismic-reth genesis-hash --chain crates/seismic/chainspec/res/genesis/dev.json`
 /// The `genesis_header_hash` test recomputes it and fails on drift.
 pub const SEISMIC_DEV_GENESIS_HASH: B256 =
-    b256!("0xfffeddbb2326d6189292e89eea6780e5c7e555caa548ae31fcb67dd6ace530cb");
+    b256!("0x97de9c7f558a4308f5856e6154674834280d4b9f253ba5b5fa66fa280bd88683");
 
 /// Seismic devnet specification
 ///
@@ -286,6 +286,29 @@ mod tests {
                     .is_some_and(|code| !code.is_empty()),
                 "proxy and ProxyAdmin must remain allocated"
             );
+        }
+    }
+
+    /// The owner of the dev registries and the address that owned them before it are funded
+    /// with the same balance, so either can pay for transactions on a dev chain. Only the
+    /// former administers the registries.
+    #[test]
+    fn dev_funds_the_current_and_the_previous_governance_address() {
+        let owner = address!("be4e8867456df63a917746fa59246636095791ff");
+        let previous = address!("d412c5ecd343e264381ff15afc0ad78a67b79f35");
+        let alloc = &SEISMIC_DEV.genesis.alloc;
+
+        let balance = alloc.get(&owner).unwrap().balance;
+        assert!(!balance.is_zero());
+        assert_eq!(alloc.get(&previous).unwrap().balance, balance);
+
+        for owned in [
+            address!("0000000000000000000000000000506172616d73"), // ProtocolParams
+            address!("0000000000000000000000476173546f6b656e73"), // GasTokenRegistry
+            address!("1000000000000000000000000000000000000007"), // KeyRotationRegistry
+        ] {
+            let storage = alloc.get(&owned).unwrap().storage.as_ref().unwrap();
+            assert_eq!(storage.get(&B256::ZERO), Some(&owner.into_word()), "{owned}");
         }
     }
 
