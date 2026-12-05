@@ -15,6 +15,7 @@ mod pq_rpc;
 //mod rpc_compat; // todo: disabling for now we need a more sustainable way to generate state
 // roots. Currently broken from stable coin gas update not burning gas
 mod signed_read_import;
+mod signed_request_gas;
 mod testsuite;
 mod timestamp_millis;
 mod txtype;

@@ -2,7 +2,7 @@
 
 use core::fmt;
 
-use alloy_primitives::{Address, B256};
+use alloy_primitives::{Address, Bytes, B256};
 use reth_primitives::Recovered;
 use reth_primitives_traits::SignedTransaction;
 use reth_rpc_eth_types::{EthApiError, EthResult};
@@ -76,6 +76,18 @@ impl SeismicCall {
         match self {
             Self::Transparent(_) => 0,
             Self::SignedRead { signature_gas, .. } => *signature_gas,
+        }
+    }
+
+    /// Returns the input of a signed request as it was signed: the ciphertext that block
+    /// execution and the transaction pool meter for intrinsic gas, the EIP-7623 floor and the
+    /// EIP-3860 initcode limit. Simulation and estimation meter the same bytes, while executing
+    /// the decrypted calldata. `None` for transparent calls, which are metered on the calldata
+    /// they execute.
+    pub fn wire_input(&self) -> Option<Bytes> {
+        match self {
+            Self::Transparent(_) => None,
+            Self::SignedRead { request, .. } => request.inner.input.input().cloned(),
         }
     }
 }

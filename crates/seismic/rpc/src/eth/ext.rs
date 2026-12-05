@@ -619,7 +619,7 @@ where
     Eth::NetworkTypes: RpcTypes<TransactionResponse = RpcEthTransaction<SeismicTxEnvelope>>,
     <Eth::NetworkTypes as RpcTypes>::TransactionRequest: From<TransactionRequest>
         + From<SeismicTransactionRequest>
-        + From<(SeismicTransactionRequest, u64)>
+        + From<(SeismicTransactionRequest, u64, Option<Bytes>)>
         + AsRef<TransactionRequest>
         + Send
         + Sync
@@ -662,9 +662,10 @@ where
             for call in calls {
                 let call = resolve_seismic_call(call)?;
                 let signature_gas = call.signature_gas();
+                let wire_input = call.wire_input();
                 let plaintext_tx_req =
                     seismic_call_to_plaintext_tx(&call, &tx_io_sk, self.eth_api.provider())?;
-                prepared_calls.push((plaintext_tx_req, signature_gas).into());
+                prepared_calls.push((plaintext_tx_req, signature_gas, wire_input).into());
             }
 
             let prepared_block =
@@ -770,9 +771,10 @@ where
             for call in transactions {
                 let call = resolve_seismic_call(call)?;
                 let signature_gas = call.signature_gas();
+                let wire_input = call.wire_input();
                 let plaintext_tx_req =
                     seismic_call_to_plaintext_tx(&call, &tx_io_sk, self.eth_api.provider())?;
-                prepared.push((plaintext_tx_req, signature_gas).into());
+                prepared.push((plaintext_tx_req, signature_gas, wire_input).into());
             }
             prepared_bundles.push(Bundle { transactions: prepared, block_override });
         }
@@ -852,13 +854,14 @@ where
         let tx_io_sk = self.tx_io_sk()?;
         let call = resolve_seismic_call(request)?;
         let signature_gas = call.signature_gas();
+        let wire_input = call.wire_input();
         let plaintext_tx_req =
             seismic_call_to_plaintext_tx(&call, &tx_io_sk, self.eth_api.provider())?;
 
         // call inner
         let result = EthCall::call(
             &self.eth_api,
-            (plaintext_tx_req, signature_gas).into(),
+            (plaintext_tx_req, signature_gas, wire_input).into(),
             block_number,
             EvmOverrides::new(state_overrides, block_overrides),
         )
@@ -932,13 +935,14 @@ where
         // authenticate the sender cryptographically and must be call-only.
         let call = resolve_seismic_call(request)?;
         let signature_gas = call.signature_gas();
+        let wire_input = call.wire_input();
         let decrypted_req =
             seismic_call_to_plaintext_tx(&call, &tx_io_sk, self.eth_api.provider())?;
 
         // call inner
         let result = EthCall::estimate_gas_at(
             &self.eth_api,
-            (decrypted_req, signature_gas).into(),
+            (decrypted_req, signature_gas, wire_input).into(),
             block_number.unwrap_or_default(),
             state_override,
         )
