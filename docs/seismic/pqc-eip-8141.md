@@ -36,13 +36,12 @@ Why not now:
     `type ‖ rlp([fields…, [0x01, public_key, signature]])`. A flat tail
     (`…, 0x01, public_key, signature`) does not decode. Address is
     `keccak256(public_key)[12..]`.
-- **Ethereum-compatible JSON-RPC default:** `eth_getBlockByHash`, `eth_getBlockByNumber`,
-  `eth_getTransactionByHash`, `eth_getTransactionByBlockHashAndIndex`, and
-  `eth_getTransactionByBlockNumberAndIndex` default to Ethereum-compatible output
-  (`include_pq_signatures = false`), serializing ML-DSA-65 transactions with zeroed
-  `r`/`s`/`v`/`yParity` while preserving exact `hash` and `from`. Passing
-  `include_pq_signatures: true` adds `signatureScheme: "ml-dsa-65"`, `publicKey`, and
-  `signature`.
+- **Ethereum-compatible JSON-RPC default:** every RPC surface that returns transaction objects
+  serializes ML-DSA-65 transactions with zeroed `r`/`s`/`v`/`yParity` and no post-quantum
+  fields, while preserving exact `hash` and `from`. Only `eth_getBlockByHash`,
+  `eth_getBlockByNumber`, `eth_getTransactionByHash`, `eth_getTransactionByBlockHashAndIndex`,
+  and `eth_getTransactionByBlockNumberAndIndex` accept `includePqSignatures`; passing `true`
+  adds `signatureScheme: "ml-dsa-65"`, `pqPublicKey`, and `pqSignature`.
 - **Hedged signing:** ML-DSA-65 signing is hedged and can produce a new transaction hash for
   identical fields. Rebroadcast the original signed bytes when tracking the original hash.
 - **Ops HTTP authentication:** stays ML-DSA-65 only. Ops requests encode `public_key ‖
@@ -60,7 +59,10 @@ Why not now:
   signature, `105,176` base transfer) for ML-DSA-65, applied identically in txpool admission
   (`EthPoolTransaction::additional_intrinsic_gas`) and EVM execution
   (`SeismicTransaction::signature_gas`), on top of intrinsic gas and the EIP-7623 floor using
-  the signed wire calldata (including ciphertext on shielded writes).
+  the signed wire calldata (including ciphertext on shielded writes). Signed estimates, calls
+  and simulations meter the same ciphertext. The EVM refuses signature gas on any other
+  transaction type, or with an authorization list
+  (`InvalidTransaction::PqSignatureNotSupported`).
 - **Precompile `0x6B`:** accepts `public_key ‖ signature ‖ 32-byte digest` and costs a
   provisional 12,000 gas. It returns a 32-byte word containing `1` for a valid signature and
   `0` for invalid signatures or malformed input. Insufficient gas fails the call.
