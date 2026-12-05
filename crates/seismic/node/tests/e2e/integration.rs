@@ -38,7 +38,7 @@ use alloy_rpc_types::{
     state::{AccountOverride, StateOverride},
     Block, Header, TransactionInput, TransactionRequest,
 };
-use alloy_rpc_types_eth::Bundle;
+use alloy_rpc_types_eth::{Bundle, StateContext};
 use alloy_sol_types::{sol, SolCall, SolValue};
 use core::str::FromStr;
 use jsonrpsee::{core::client::ClientT, http_client::HttpClientBuilder, rpc_params};
@@ -2227,6 +2227,60 @@ async fn test_eth_simulate_v1_rejects_storage_override() -> eyre::Result<()> {
                 "Expected storage override rejection error, got: {err_msg}"
             );
         }
+    }
+    Ok(())
+}
+
+/// A partial-block call must see the same contract that block execution deployed from
+/// encrypted initcode. A second mined transaction forces index 1 through prefix replay.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_call_many_replays_shielded_create_at_transaction_index() -> eyre::Result<()> {
+    let (mut node, client, chain_id, wallet, _tasks) = setup_test_node().await?;
+    let from = wallet.inner.address();
+    let nonce = get_nonce(&client, from).await;
+    let contract = from.create(nonce);
+    // Initcode copies a runtime that returns the single byte 0x2a.
+    let deploy = get_signed_seismic_tx_bytes(
+        &wallet.inner,
+        nonce,
+        TxKind::Create,
+        chain_id,
+        Bytes::from_static(&hex!("600a600c600039600a6000f3602a60005360016000f3")),
+        get_recent_block_hash(&client).await,
+    )
+    .await;
+    let next =
+        get_signed_call_tx_bytes(wallet.inner, nonce + 1, chain_id, from, Bytes::new()).await;
+    for tx in [deploy, next] {
+        EthApiOverrideClient::<Block>::send_raw_transaction(&client, tx.into()).await?;
+    }
+    node.advance_block().await?;
+    let block: serde_json::Value =
+        client.request("eth_getBlockByNumber", rpc_params!["latest", false]).await?;
+    assert_eq!(block["transactions"].as_array().unwrap().len(), 2);
+    let block_hash: B256 = serde_json::from_value(block["hash"].clone())?;
+    for (index, expected) in
+        [(0usize, Bytes::new()), (1, Bytes::from_static(&[42])), (2, Bytes::from_static(&[42]))]
+    {
+        let bundle = Bundle {
+            transactions: vec![SeismicCallRequest::TransactionRequest(
+                TransactionRequest::default().to(contract).into(),
+            )],
+            block_override: None,
+        };
+        let context = StateContext {
+            block_number: Some(block_hash.into()),
+            transaction_index: Some(index.into()),
+        };
+        let results =
+            EthApiOverrideClient::<Block>::call_many(&client, vec![bundle], Some(context), None)
+                .await?;
+        assert_eq!(
+            results[0][0].value.as_ref(),
+            Some(&expected),
+            "index {index}: {:?}",
+            results[0][0]
+        );
     }
     Ok(())
 }
