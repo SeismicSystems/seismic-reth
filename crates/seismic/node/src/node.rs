@@ -361,7 +361,7 @@ where
     <<EthB::EthApi as reth_rpc_eth_api::EthApiTypes>::NetworkTypes as reth_rpc_eth_api::RpcTypes>::TransactionRequest:
         From<alloy_rpc_types::TransactionRequest>
             + From<seismic_alloy_rpc_types::SeismicTransactionRequest>
-            + From<(seismic_alloy_rpc_types::SeismicTransactionRequest, u64)>
+            + From<(seismic_alloy_rpc_types::SeismicTransactionRequest, u64, Option<revm::primitives::Bytes>)>
             + AsRef<alloy_rpc_types::TransactionRequest>
             + Send
             + Sync
@@ -470,7 +470,7 @@ where
     <<EthB::EthApi as reth_rpc_eth_api::EthApiTypes>::NetworkTypes as reth_rpc_eth_api::RpcTypes>::TransactionRequest:
         From<alloy_rpc_types::TransactionRequest>
             + From<seismic_alloy_rpc_types::SeismicTransactionRequest>
-            + From<(seismic_alloy_rpc_types::SeismicTransactionRequest, u64)>
+            + From<(seismic_alloy_rpc_types::SeismicTransactionRequest, u64, Option<revm::primitives::Bytes>)>
             + AsRef<alloy_rpc_types::TransactionRequest>
             + Send
             + Sync
@@ -506,7 +506,7 @@ where
     <<EthB::EthApi as reth_rpc_eth_api::EthApiTypes>::NetworkTypes as reth_rpc_eth_api::RpcTypes>::TransactionRequest:
         From<alloy_rpc_types::TransactionRequest>
             + From<seismic_alloy_rpc_types::SeismicTransactionRequest>
-            + From<(seismic_alloy_rpc_types::SeismicTransactionRequest, u64)>
+            + From<(seismic_alloy_rpc_types::SeismicTransactionRequest, u64, Option<revm::primitives::Bytes>)>
             + AsRef<alloy_rpc_types::TransactionRequest>
             + Send
             + Sync

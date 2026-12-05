@@ -518,6 +518,12 @@ impl SimTxConverter<SignableSeismicTransactionRequest, SeismicTransactionSigned>
         };
         Ok(SeismicTransactionSigned::new_unhashed(tx, signature))
     }
+
+    /// The simulated transaction carries the decrypted calldata, and is metered on the ciphertext
+    /// the request was signed over, as block execution meters it.
+    fn sim_wire_input(&self, request: &SignableSeismicTransactionRequest) -> Option<Bytes> {
+        request.wire_input.clone()
+    }
 }
 
 /// Every RPC surface converts transactions with [`SeismicRpcTxConverter`]: these tests pin the

@@ -13,6 +13,8 @@ pub(crate) mod payment;
 mod pending_block;
 #[cfg(test)]
 mod request_tests;
+#[cfg(test)]
+mod wire_gas_tests;
 
 use crate::{
     eth::transaction::{SeismicRpcTxConverter, SeismicSimTxConverter},
@@ -20,7 +22,7 @@ use crate::{
 };
 use alloy_consensus::constants::KECCAK_EMPTY;
 use alloy_eips::BlockId;
-use alloy_primitives::{Address, B256, U256};
+use alloy_primitives::{Address, Bytes, B256, U256};
 use alloy_rpc_types_eth::{Account, AccountInfo};
 use futures::Future;
 use reth_evm::{ConfigureEvm, SpecFor, TxEnvFor};
@@ -67,6 +69,15 @@ pub struct SignableSeismicTransactionRequest {
     /// Per-scheme signature verification gas carried by a signed simulation/estimation request
     /// (`0` for unsigned or ECDSA-signed requests, `ML_DSA_65_SIGNATURE_GAS` for ML-DSA-65).
     pub signature_gas: u64,
+    /// The input of a signed request as it was signed (the ciphertext), while `inner` carries the
+    /// decrypted calldata to execute. Intrinsic gas, the EIP-7623 floor and the EIP-3860 initcode
+    /// limit are metered on these bytes, exactly as block execution meters the transaction.
+    /// `None` for unsigned requests, which are metered on the calldata they execute.
+    ///
+    /// The ciphertext is 16 bytes longer than the calldata (the AEAD tag), so a signed create
+    /// whose initcode is within 16 bytes of the EIP-3860 limit is refused here, as the same
+    /// transaction is refused by the pool and in a block.
+    pub wire_input: Option<Bytes>,
 }
 
 // Requests can contain decrypted calldata, so `Debug` is intentionally redacted.
@@ -76,6 +87,7 @@ impl fmt::Debug for SignableSeismicTransactionRequest {
             .field("transaction_type", &self.inner.inner.transaction_type)
             .field("has_seismic_elements", &self.inner.seismic_elements.is_some())
             .field("signature_gas", &self.signature_gas)
+            .field("wire_input_len", &self.wire_input.as_ref().map(|input| input.len()))
             .field("request", &"<redacted>")
             .finish()
     }
@@ -83,13 +95,15 @@ impl fmt::Debug for SignableSeismicTransactionRequest {
 
 impl From<SeismicTransactionRequest> for SignableSeismicTransactionRequest {
     fn from(inner: SeismicTransactionRequest) -> Self {
-        Self { inner, signature_gas: 0 }
+        Self { inner, signature_gas: 0, wire_input: None }
     }
 }
 
-impl From<(SeismicTransactionRequest, u64)> for SignableSeismicTransactionRequest {
-    fn from((inner, signature_gas): (SeismicTransactionRequest, u64)) -> Self {
-        Self { inner, signature_gas }
+impl From<(SeismicTransactionRequest, u64, Option<Bytes>)> for SignableSeismicTransactionRequest {
+    fn from(
+        (inner, signature_gas, wire_input): (SeismicTransactionRequest, u64, Option<Bytes>),
+    ) -> Self {
+        Self { inner, signature_gas, wire_input }
     }
 }
 
@@ -101,7 +115,7 @@ impl From<SignableSeismicTransactionRequest> for SeismicTransactionRequest {
 
 impl From<alloy_rpc_types_eth::TransactionRequest> for SignableSeismicTransactionRequest {
     fn from(req: alloy_rpc_types_eth::TransactionRequest) -> Self {
-        Self { inner: req.into(), signature_gas: 0 }
+        Self { inner: req.into(), signature_gas: 0, wire_input: None }
     }
 }
 
@@ -156,7 +170,8 @@ impl TryIntoTxEnv<seismic_revm::SeismicTransaction<TxEnv>> for SignableSeismicTr
         Ok(seismic_revm::SeismicTransaction::new(base)
             .with_signed_read(signed_read)
             .with_gas_payment(selector)
-            .with_signature_gas(self.signature_gas))
+            .with_signature_gas(self.signature_gas)
+            .with_wire_input(self.wire_input))
     }
 }
 
