@@ -6,11 +6,11 @@
 //! See that function's docs for more details
 
 use crate::utils::{
-    parse_request_sender, resolve_seismic_call, seismic_call_to_plaintext_tx, SeismicCall,
+    parse_request_sender, resolve_seismic_call, seismic_call_to_plaintext_tx, typed_data_tx_to_raw,
+    SeismicCall,
 };
 use alloy_consensus::proofs::calculate_transaction_root;
 use alloy_dyn_abi::TypedData;
-use alloy_eips::eip2718::Encodable2718;
 use alloy_json_rpc::RpcObject;
 use alloy_primitives::{Address, Bytes, B256, U256};
 use alloy_rpc_types::{
@@ -41,8 +41,7 @@ use reth_seismic_keys::PurposeKeyring;
 use reth_seismic_primitives::{SeismicPrimitives, SeismicTransactionSigned};
 use reth_tracing::tracing::*;
 use seismic_alloy_consensus::{
-    Decodable712, InputDecryptionElements, SeismicTxEnvelope, SeismicTypedTransaction,
-    TxSeismicMetadata,
+    InputDecryptionElements, SeismicTxEnvelope, SeismicTypedTransaction, TxSeismicMetadata,
 };
 use seismic_alloy_rpc_types::{
     SeismicCallRequest, SeismicRawTxRequest, SeismicTransactionRequest,
@@ -869,9 +868,10 @@ where
                 // TODO(samlaf): we should update our clients to submit EIP-712 transactions as RLP
                 // bytes directly rather than using the redundant `SeismicRawTxRequest::TypedData`
                 // wrapper, and then delete this TypedData ingress path.
-                let envelope = SeismicTxEnvelope::decode_712(&typed_data)
-                    .map_err(|_| EthApiError::FailedToDecodeSignedTransaction)?;
-                envelope.encoded_2718().into()
+                //
+                // The conversion is bounded by the pool's transaction size limit before any
+                // decoding or signature work; see `typed_data_tx_to_raw`.
+                typed_data_tx_to_raw(&typed_data)?
             }
         };
         Ok(EthTransactions::send_raw_transaction(&self.eth_api, bytes).await?)
