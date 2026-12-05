@@ -42,6 +42,7 @@ use alloy_rpc_types_eth::Bundle;
 use alloy_sol_types::{sol, SolCall, SolValue};
 use core::str::FromStr;
 use jsonrpsee::{core::client::ClientT, http_client::HttpClientBuilder, rpc_params};
+use reth_primitives_traits::SignedTransaction;
 use reth_rpc_eth_api::EthApiClient;
 use reth_seismic_primitives::{SeismicBlock, SeismicTransactionSigned};
 use reth_seismic_rpc::{
@@ -1660,14 +1661,22 @@ async fn test_simulate_v1_full_transactions_keep_signed_read_calldata_encrypted(
         returned_input, &set_private_calldata,
         "simulateV1 full transaction input leaked decrypted signed-read calldata"
     );
+    // The wallet signs with ML-DSA-65, so the simulated transaction carries a placeholder
+    // ML-DSA-65 signature, which the response redacts to the zero sentinels like every other
+    // transaction object. Its hash and the block's transaction root are those of the
+    // transaction with that placeholder, over the restored ciphertext input.
+    let simulated_tx = SeismicTransactionSigned::new_unhashed(
+        SeismicTypedTransaction::Seismic(seismic_tx.tx().clone()),
+        SeismicSignature::dummy_ml_dsa65(),
+    );
     let returned_hash = TransactionResponse::tx_hash(&returned_tx);
-    let recomputed_hash = alloy_primitives::keccak256(returned_tx.inner.encoded_2718());
     assert_eq!(
-        returned_hash, recomputed_hash,
+        returned_hash,
+        *simulated_tx.tx_hash(),
         "simulateV1 full transaction hash should match the restored ciphertext input"
     );
     let recomputed_transactions_root =
-        calculate_transaction_root(std::slice::from_ref(&returned_tx.inner));
+        calculate_transaction_root(std::slice::from_ref(&simulated_tx));
     assert_eq!(
         returned_transactions_root, recomputed_transactions_root,
         "simulateV1 transaction root should match the restored ciphertext transaction"
