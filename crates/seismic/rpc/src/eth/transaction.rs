@@ -1,7 +1,7 @@
 //! Loads and formats Seismic transaction RPC response.
 
 use crate::{eth::SignableSeismicTransactionRequest, SeismicEthApi, SeismicEthApiError};
-use alloy_consensus::{transaction::Recovered, Transaction as _};
+use alloy_consensus::{transaction::Recovered, Signed, Transaction as _};
 use alloy_primitives::{Address, Bytes, B256};
 use alloy_rpc_types_eth::{Transaction, TransactionInfo};
 use alloy_sol_types::SolCall;
@@ -25,7 +25,7 @@ use reth_storage_api::StateProviderFactory;
 use reth_transaction_pool::{
     AddedTransactionOutcome, PoolTransaction, TransactionOrigin, TransactionPool,
 };
-use seismic_alloy_consensus::{SeismicSignature, SeismicTxEnvelope};
+use seismic_alloy_consensus::{SeismicSignature, SeismicTxEnvelope, SeismicTypedTransaction};
 use seismic_alloy_rpc_types::SeismicTransactionRequest;
 
 /// Maximum span (in blocks) between `recent_block_hash` and `expires_at_block`.
@@ -342,7 +342,17 @@ fn rpc_error(message: &'static str) -> SeismicEthApiError {
     ))))
 }
 
-/// Seismic RPC transaction converter that implements Debug
+/// Seismic RPC transaction converter.
+///
+/// Every RPC surface that returns transaction objects converts through
+/// [`RpcTxConverter::convert_rpc_tx`], which emits ML-DSA-65 transactions in the
+/// Ethereum-compatible redacted shape: `r/s/v/yParity = "0x0"` and none of `signatureScheme`,
+/// `pqPublicKey`, `pqSignature`, with the exact `hash` and `from`. That covers blocks,
+/// transaction lookups, pending-transaction subscriptions and filters, `txpool_content` and
+/// simulated blocks on every server. ECDSA transactions are emitted unchanged.
+///
+/// [`Self::convert_rpc_tx_with_pq_signatures`] is the only way to produce a transaction object
+/// that carries the post-quantum signature fields.
 #[derive(Clone, Debug)]
 pub struct SeismicRpcTxConverter;
 
@@ -356,6 +366,74 @@ impl SeismicRpcTxConverter {
     /// Creates a new converter
     pub const fn new() -> Self {
         Self
+    }
+
+    /// Converts a transaction keeping its post-quantum signature fields (`signatureScheme`,
+    /// `pqPublicKey`, `pqSignature`).
+    ///
+    /// Reserved for the endpoints that accept `includePqSignatures`, and only when the caller
+    /// set it to `true`. Everything else must use [`RpcTxConverter::convert_rpc_tx`].
+    pub fn convert_rpc_tx_with_pq_signatures(
+        tx: SeismicTransactionSigned,
+        signer: Address,
+        tx_info: TransactionInfo,
+    ) -> Result<Transaction<SeismicTxEnvelope>, SeismicEthApiError> {
+        Ok(rpc_transaction(envelope(tx)?, signer, tx_info))
+    }
+}
+
+/// The RPC envelope of a consensus transaction, signature included.
+///
+/// The transaction `eth_simulateV1` builds for an ML-DSA-65 signed request carries
+/// [`SeismicSignature::dummy_ml_dsa65`]: no key and no signature, which is also what redaction
+/// leaves of a real one. [`SeismicTxEnvelope::try_from`] refuses those widths, so that
+/// placeholder is wrapped as it is, on the transaction types that can carry a post-quantum
+/// signature.
+fn envelope(tx: SeismicTransactionSigned) -> Result<SeismicTxEnvelope, SeismicEthApiError> {
+    let invalid_signature = || SeismicEthApiError::Eth(EthApiError::InvalidTransactionSignature);
+    if *tx.signature() != SeismicSignature::dummy_ml_dsa65() {
+        return SeismicTxEnvelope::try_from(tx).map_err(|_| invalid_signature())
+    }
+    let (tx, signature, hash) = tx.into_parts();
+    match tx {
+        SeismicTypedTransaction::Eip2930(tx) => {
+            Ok(SeismicTxEnvelope::Eip2930(Signed::new_unchecked(tx, signature, hash)))
+        }
+        SeismicTypedTransaction::Eip1559(tx) => {
+            Ok(SeismicTxEnvelope::Eip1559(Signed::new_unchecked(tx, signature, hash)))
+        }
+        SeismicTypedTransaction::Seismic(tx) => {
+            Ok(SeismicTxEnvelope::Seismic(Signed::new_unchecked(tx, signature, hash)))
+        }
+        SeismicTypedTransaction::Legacy(_) |
+        SeismicTypedTransaction::Eip4844(_) |
+        SeismicTypedTransaction::Eip7702(_) => Err(invalid_signature()),
+    }
+}
+
+/// Builds the RPC transaction object for `envelope` as it is, redacted or not.
+fn rpc_transaction(
+    envelope: SeismicTxEnvelope,
+    signer: Address,
+    tx_info: TransactionInfo,
+) -> Transaction<SeismicTxEnvelope> {
+    let recovered_tx = Recovered::new_unchecked(envelope, signer);
+
+    let TransactionInfo { block_hash, block_number, index: transaction_index, base_fee, .. } =
+        tx_info;
+
+    let effective_gas_price = base_fee
+        .map(|base_fee| {
+            recovered_tx.effective_tip_per_gas(base_fee).unwrap_or_default() + base_fee as u128
+        })
+        .unwrap_or_else(|| recovered_tx.max_fee_per_gas());
+
+    Transaction::<SeismicTxEnvelope> {
+        inner: recovered_tx,
+        block_hash,
+        block_number,
+        transaction_index,
+        effective_gas_price: Some(effective_gas_price),
     }
 }
 
@@ -381,33 +459,15 @@ impl RpcTxConverter<SeismicTransactionSigned, Transaction<SeismicTxEnvelope>, Tr
 {
     type Err = SeismicEthApiError;
 
+    /// Converts a transaction for an RPC response, redacting a post-quantum signature to the
+    /// Ethereum-compatible form. See [`SeismicRpcTxConverter`].
     fn convert_rpc_tx(
         &self,
         tx: SeismicTransactionSigned,
         signer: alloy_primitives::Address,
         tx_info: TransactionInfo,
     ) -> Result<Transaction<SeismicTxEnvelope>, Self::Err> {
-        let tx_envelope = SeismicTxEnvelope::try_from(tx)
-            .map_err(|_| SeismicEthApiError::Eth(EthApiError::InvalidTransactionSignature))?;
-        let recovered_tx = Recovered::new_unchecked(tx_envelope, signer);
-
-        let TransactionInfo {
-            block_hash, block_number, index: transaction_index, base_fee, ..
-        } = tx_info;
-
-        let effective_gas_price = base_fee
-            .map(|base_fee| {
-                recovered_tx.effective_tip_per_gas(base_fee).unwrap_or_default() + base_fee as u128
-            })
-            .unwrap_or_else(|| recovered_tx.max_fee_per_gas());
-
-        Ok(Transaction::<SeismicTxEnvelope> {
-            inner: recovered_tx,
-            block_hash,
-            block_number,
-            transaction_index,
-            effective_gas_price: Some(effective_gas_price),
-        })
+        Ok(rpc_transaction(envelope(tx)?.into_eth_compat(), signer, tx_info))
     }
 }
 
@@ -467,6 +527,202 @@ impl SimTxConverter<SignableSeismicTransactionRequest, SeismicTransactionSigned>
             return Err(SeismicEthApiError::Eth(EthApiError::TransactionConversionError));
         };
         Ok(SeismicTransactionSigned::new_unhashed(tx, signature))
+    }
+
+    /// The simulated transaction carries the decrypted calldata, and is metered on the ciphertext
+    /// the request was signed over, as block execution meters it.
+    fn sim_wire_input(&self, request: &SignableSeismicTransactionRequest) -> Option<Bytes> {
+        request.wire_input.clone()
+    }
+}
+
+/// Every RPC surface converts transactions with [`SeismicRpcTxConverter`]: these tests pin the
+/// JSON it emits by default and on the `includePqSignatures` opt-in path.
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+mod pq_signature_redaction_tests {
+    use super::SeismicRpcTxConverter;
+    use alloy_consensus::{TxEip1559, TxEip2930};
+    use alloy_primitives::{hex, Address, Signature, TxKind, B256, U256};
+    use alloy_rpc_types_eth::TransactionInfo;
+    use reth_primitives_traits::SignedTransaction;
+    use reth_rpc_convert::transaction::RpcTxConverter;
+    use reth_seismic_primitives::SeismicTransactionSigned;
+    use reth_seismic_test_utils::{get_seismic_tx, get_signing_address, get_signing_private_key};
+    use seismic_alloy_consensus::{
+        SeismicSignature, SeismicTypedTransaction, ML_DSA_65_SCHEME_NAME,
+    };
+
+    /// The post-quantum signature keys, and the names they had before the `pq` prefix.
+    const PQ_KEYS: [&str; 3] = ["signatureScheme", "pqPublicKey", "pqSignature"];
+    const RETIRED_KEYS: [&str; 2] = ["publicKey", "signature"];
+
+    fn eip1559() -> TxEip1559 {
+        TxEip1559 {
+            chain_id: 5124,
+            nonce: 7,
+            gas_limit: 120_000,
+            max_fee_per_gas: 2_000_000_000,
+            max_priority_fee_per_gas: 1_000_000_000,
+            to: TxKind::Call(Address::repeat_byte(0x42)),
+            value: U256::from(1234u64),
+            ..Default::default()
+        }
+    }
+
+    /// One ML-DSA-65 transaction of each type that can carry a post-quantum signature.
+    fn ml_dsa_transactions() -> Vec<SeismicTransactionSigned> {
+        let sender = get_signing_address();
+        [
+            SeismicTypedTransaction::Eip2930(TxEip2930 {
+                chain_id: 5124,
+                nonce: 6,
+                gas_price: 2_000_000_000,
+                gas_limit: 120_000,
+                to: TxKind::Call(Address::repeat_byte(0x42)),
+                ..Default::default()
+            }),
+            SeismicTypedTransaction::Eip1559(eip1559()),
+            SeismicTypedTransaction::Seismic(get_seismic_tx(sender, B256::ZERO)),
+        ]
+        .into_iter()
+        .map(|tx| {
+            let signature =
+                SeismicSignature::ml_dsa65_sign(&get_signing_private_key(), &tx.signature_hash());
+            SeismicTransactionSigned::new_unhashed(tx, signature)
+        })
+        .collect()
+    }
+
+    fn ecdsa_transaction() -> (SeismicTransactionSigned, Signature) {
+        let signature = Signature::new(U256::from(0x1234u64), U256::from(0x5678u64), true);
+        let tx = SeismicTransactionSigned::new_unhashed(
+            SeismicTypedTransaction::Eip1559(eip1559()),
+            SeismicSignature::Ecdsa(signature),
+        );
+        (tx, signature)
+    }
+
+    /// A pending transaction and a mined one.
+    fn tx_infos(hash: B256) -> [TransactionInfo; 2] {
+        [
+            TransactionInfo::default(),
+            TransactionInfo {
+                hash: Some(hash),
+                index: Some(3),
+                block_hash: Some(B256::repeat_byte(0xaa)),
+                block_number: Some(10),
+                base_fee: Some(1_000_000_000),
+            },
+        ]
+    }
+
+    fn default_json(
+        tx: &SeismicTransactionSigned,
+        signer: Address,
+        info: TransactionInfo,
+    ) -> serde_json::Value {
+        let tx = SeismicRpcTxConverter::new().convert_rpc_tx(tx.clone(), signer, info).unwrap();
+        serde_json::to_value(tx).unwrap()
+    }
+
+    fn opt_in_json(
+        tx: &SeismicTransactionSigned,
+        signer: Address,
+        info: TransactionInfo,
+    ) -> serde_json::Value {
+        let tx = SeismicRpcTxConverter::convert_rpc_tx_with_pq_signatures(tx.clone(), signer, info)
+            .unwrap();
+        serde_json::to_value(tx).unwrap()
+    }
+
+    fn assert_zero_sentinels(json: &serde_json::Value) {
+        for key in ["r", "s", "v", "yParity"] {
+            assert_eq!(json[key], "0x0", "{key}");
+        }
+    }
+
+    #[test]
+    fn default_conversion_redacts_ml_dsa_signatures_and_keeps_hash_and_sender() {
+        let sender = get_signing_address();
+        for tx in ml_dsa_transactions() {
+            for info in tx_infos(*tx.tx_hash()) {
+                let json = default_json(&tx, sender, info);
+                assert_zero_sentinels(&json);
+                for key in PQ_KEYS.iter().chain(&RETIRED_KEYS) {
+                    assert!(json.get(key).is_none(), "default JSON must omit {key}");
+                }
+                assert_eq!(json["hash"], serde_json::json!(tx.tx_hash()));
+                assert_eq!(json["from"], serde_json::json!(sender));
+            }
+        }
+    }
+
+    #[test]
+    fn opt_in_conversion_adds_only_the_post_quantum_signature_fields() {
+        let sender = get_signing_address();
+        for tx in ml_dsa_transactions() {
+            let pq = tx.signature().as_ml_dsa65().unwrap().clone();
+            for info in tx_infos(*tx.tx_hash()) {
+                let mut json = opt_in_json(&tx, sender, info);
+                assert_zero_sentinels(&json);
+                assert_eq!(json["signatureScheme"], ML_DSA_65_SCHEME_NAME);
+                assert_eq!(json["pqPublicKey"], format!("0x{}", hex::encode(pq.public_key())));
+                assert_eq!(json["pqSignature"], format!("0x{}", hex::encode(pq.signature())));
+                for key in RETIRED_KEYS {
+                    assert!(json.get(key).is_none(), "opt-in JSON must not use {key}");
+                }
+
+                // Apart from those three fields the two forms are the same object.
+                let object = json.as_object_mut().unwrap();
+                for key in PQ_KEYS {
+                    object.remove(key).unwrap();
+                }
+                assert_eq!(json, default_json(&tx, sender, info));
+            }
+        }
+    }
+
+    /// `eth_simulateV1` builds the transaction of an ML-DSA-65 signed request with a placeholder
+    /// signature. It converts, to the same redacted object on both paths, with its own hash.
+    #[test]
+    fn simulated_placeholder_signatures_convert_to_the_redacted_form() {
+        let sender = get_signing_address();
+        for signed in ml_dsa_transactions() {
+            let tx = SeismicTransactionSigned::new_unhashed(
+                signed.into_parts().0,
+                SeismicSignature::dummy_ml_dsa65(),
+            );
+            for info in tx_infos(*tx.tx_hash()) {
+                let json = default_json(&tx, sender, info);
+                assert_zero_sentinels(&json);
+                for key in PQ_KEYS.iter().chain(&RETIRED_KEYS) {
+                    assert!(json.get(key).is_none(), "placeholder JSON must omit {key}");
+                }
+                assert_eq!(json["hash"], serde_json::json!(tx.tx_hash()));
+                assert_eq!(json["from"], serde_json::json!(sender));
+                assert_eq!(json, opt_in_json(&tx, sender, info));
+            }
+        }
+    }
+
+    #[test]
+    fn ecdsa_transactions_are_emitted_unchanged_on_both_paths() {
+        let sender = Address::repeat_byte(0x11);
+        let (tx, signature) = ecdsa_transaction();
+        for info in tx_infos(*tx.tx_hash()) {
+            let json = default_json(&tx, sender, info);
+            assert_eq!(json["r"], format!("{:#x}", signature.r()));
+            assert_eq!(json["s"], format!("{:#x}", signature.s()));
+            assert_eq!(json["v"], "0x1");
+            assert_eq!(json["yParity"], "0x1");
+            assert_eq!(json["hash"], serde_json::json!(tx.tx_hash()));
+            assert_eq!(json["from"], serde_json::json!(sender));
+            for key in PQ_KEYS.iter().chain(&RETIRED_KEYS) {
+                assert!(json.get(key).is_none(), "ECDSA JSON must not carry {key}");
+            }
+            assert_eq!(json, opt_in_json(&tx, sender, info));
+        }
     }
 }
 
