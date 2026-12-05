@@ -762,8 +762,8 @@ vergen-git2 = "1.0.5"
 
 [patch.crates-io]
 # enclave crates
-seismic-crypto = { git = "https://github.com/SeismicSystems/enclave.git", rev = "9206f16477d7f68abfc1854dc12691e7b9044d17" }
-seismic-custodian-ipc = { git = "https://github.com/SeismicSystems/enclave.git", rev = "9206f16477d7f68abfc1854dc12691e7b9044d17" }
+seismic-crypto = { git = "https://github.com/SeismicSystems/enclave.git", rev = "cdbf794e7c1a02aa452aec139f25d40b4ad127fa" }
+seismic-custodian-ipc = { git = "https://github.com/SeismicSystems/enclave.git", rev = "cdbf794e7c1a02aa452aec139f25d40b4ad127fa" }
 
 # seismic-alloy-core
 alloy-primitives = { git = "https://github.com/SeismicSystems/seismic-alloy-core.git", rev = "994f7b3fbc4582c2e06a00d03c7f3fe476b1b7c7" }
@@ -777,28 +777,28 @@ alloy-dyn-abi = { git = "https://github.com/SeismicSystems/seismic-alloy-core.gi
 alloy-trie = { git = "https://github.com/SeismicSystems/seismic-trie.git", rev = "2787e2265d492fa8eaee00424585b8f7e522178f" }
 
 # revm
-revm = { git = "https://github.com/SeismicSystems/seismic-revm.git", rev = "9df94cfcf97647e80773ad7d2725b4f6f55061b2" }
-revm-bytecode = { git = "https://github.com/SeismicSystems/seismic-revm.git", rev = "9df94cfcf97647e80773ad7d2725b4f6f55061b2" }
-revm-database = { git = "https://github.com/SeismicSystems/seismic-revm.git", rev = "9df94cfcf97647e80773ad7d2725b4f6f55061b2" }
-revm-state = { git = "https://github.com/SeismicSystems/seismic-revm.git", rev = "9df94cfcf97647e80773ad7d2725b4f6f55061b2" }
-revm-primitives = { git = "https://github.com/SeismicSystems/seismic-revm.git", rev = "9df94cfcf97647e80773ad7d2725b4f6f55061b2" }
-revm-interpreter = { git = "https://github.com/SeismicSystems/seismic-revm.git", rev = "9df94cfcf97647e80773ad7d2725b4f6f55061b2" }
-revm-inspector = { git = "https://github.com/SeismicSystems/seismic-revm.git", rev = "9df94cfcf97647e80773ad7d2725b4f6f55061b2" }
-revm-context = { git = "https://github.com/SeismicSystems/seismic-revm.git", rev = "9df94cfcf97647e80773ad7d2725b4f6f55061b2" }
-revm-context-interface = { git = "https://github.com/SeismicSystems/seismic-revm.git", rev = "9df94cfcf97647e80773ad7d2725b4f6f55061b2" }
-revm-database-interface = { git = "https://github.com/SeismicSystems/seismic-revm.git", rev = "9df94cfcf97647e80773ad7d2725b4f6f55061b2" }
-op-revm = { git = "https://github.com/SeismicSystems/seismic-revm.git", rev = "9df94cfcf97647e80773ad7d2725b4f6f55061b2" }
-seismic-revm = { git = "https://github.com/SeismicSystems/seismic-revm.git", rev = "9df94cfcf97647e80773ad7d2725b4f6f55061b2" }
+revm = { git = "https://github.com/SeismicSystems/seismic-revm.git", rev = "24c0724aa2f8d47ca32d510232c6b65cfdf6f5df" }
+revm-bytecode = { git = "https://github.com/SeismicSystems/seismic-revm.git", rev = "24c0724aa2f8d47ca32d510232c6b65cfdf6f5df" }
+revm-database = { git = "https://github.com/SeismicSystems/seismic-revm.git", rev = "24c0724aa2f8d47ca32d510232c6b65cfdf6f5df" }
+revm-state = { git = "https://github.com/SeismicSystems/seismic-revm.git", rev = "24c0724aa2f8d47ca32d510232c6b65cfdf6f5df" }
+revm-primitives = { git = "https://github.com/SeismicSystems/seismic-revm.git", rev = "24c0724aa2f8d47ca32d510232c6b65cfdf6f5df" }
+revm-interpreter = { git = "https://github.com/SeismicSystems/seismic-revm.git", rev = "24c0724aa2f8d47ca32d510232c6b65cfdf6f5df" }
+revm-inspector = { git = "https://github.com/SeismicSystems/seismic-revm.git", rev = "24c0724aa2f8d47ca32d510232c6b65cfdf6f5df" }
+revm-context = { git = "https://github.com/SeismicSystems/seismic-revm.git", rev = "24c0724aa2f8d47ca32d510232c6b65cfdf6f5df" }
+revm-context-interface = { git = "https://github.com/SeismicSystems/seismic-revm.git", rev = "24c0724aa2f8d47ca32d510232c6b65cfdf6f5df" }
+revm-database-interface = { git = "https://github.com/SeismicSystems/seismic-revm.git", rev = "24c0724aa2f8d47ca32d510232c6b65cfdf6f5df" }
+op-revm = { git = "https://github.com/SeismicSystems/seismic-revm.git", rev = "24c0724aa2f8d47ca32d510232c6b65cfdf6f5df" }
+seismic-revm = { git = "https://github.com/SeismicSystems/seismic-revm.git", rev = "24c0724aa2f8d47ca32d510232c6b65cfdf6f5df" }
 
 revm-inspectors = { git = "https://github.com/SeismicSystems/seismic-revm-inspectors.git", rev = "31ce52dd54e30987cf558f2f6a246a02d8d63319" }
 
 # Seismic alloy
-seismic-alloy-consensus = { git = "https://github.com/SeismicSystems/seismic-alloy.git", rev = "4afcff3345471e944a4f1608d505353c4448c10c" }
-seismic-alloy-rpc-types = { git = "https://github.com/SeismicSystems/seismic-alloy.git", rev = "4afcff3345471e944a4f1608d505353c4448c10c" }
-seismic-alloy-network = { git = "https://github.com/SeismicSystems/seismic-alloy.git", rev = "4afcff3345471e944a4f1608d505353c4448c10c" }
-seismic-alloy-provider = { git = "https://github.com/SeismicSystems/seismic-alloy.git", rev = "4afcff3345471e944a4f1608d505353c4448c10c" }
-seismic-alloy-genesis = { git = "https://github.com/SeismicSystems/seismic-alloy.git", rev = "4afcff3345471e944a4f1608d505353c4448c10c" }
+seismic-alloy-consensus = { git = "https://github.com/SeismicSystems/seismic-alloy.git", rev = "1cba9e5ed3195e3b4dd40551c22004ddd8f1fbff" }
+seismic-alloy-rpc-types = { git = "https://github.com/SeismicSystems/seismic-alloy.git", rev = "1cba9e5ed3195e3b4dd40551c22004ddd8f1fbff" }
+seismic-alloy-network = { git = "https://github.com/SeismicSystems/seismic-alloy.git", rev = "1cba9e5ed3195e3b4dd40551c22004ddd8f1fbff" }
+seismic-alloy-provider = { git = "https://github.com/SeismicSystems/seismic-alloy.git", rev = "1cba9e5ed3195e3b4dd40551c22004ddd8f1fbff" }
+seismic-alloy-genesis = { git = "https://github.com/SeismicSystems/seismic-alloy.git", rev = "1cba9e5ed3195e3b4dd40551c22004ddd8f1fbff" }
 
 # evm
-alloy-evm = { git = "https://github.com/SeismicSystems/seismic-evm.git", rev = "2a2c4392fcd483e86672f7e39a669416a92ccfa8" }
-alloy-seismic-evm = { git = "https://github.com/SeismicSystems/seismic-evm.git", rev = "2a2c4392fcd483e86672f7e39a669416a92ccfa8" }
+alloy-evm = { git = "https://github.com/SeismicSystems/seismic-evm.git", rev = "10f099880eb41e09f7dba2d8f0b4c332db637623" }
+alloy-seismic-evm = { git = "https://github.com/SeismicSystems/seismic-evm.git", rev = "10f099880eb41e09f7dba2d8f0b4c332db637623" }
