@@ -25,7 +25,7 @@ use alloy_eips::{
     eip4895::Withdrawals,
 };
 use alloy_evm::block::{BlockExecutorFactory, BlockExecutorFor};
-use alloy_primitives::{Address, B256};
+use alloy_primitives::{Address, Bytes, B256};
 use core::{error::Error, fmt::Debug};
 use execute::{BasicBlockExecutor, BlockAssembler, BlockBuilder};
 use reth_execution_errors::BlockExecutionError;
@@ -554,6 +554,13 @@ pub trait TransactionEnv:
         self.set_access_list(access_list);
         self
     }
+
+    /// Sets the input the transaction is metered on (intrinsic gas, the EIP-7623 floor and the
+    /// EIP-3860 initcode limit) when it differs from the input it executes, as for a transaction
+    /// whose signed input is a ciphertext of its calldata.
+    ///
+    /// Environments without that distinction meter the input they execute and ignore this.
+    fn set_wire_input(&mut self, _wire_input: Bytes) {}
 }
 
 impl TransactionEnv for TxEnv {
@@ -614,5 +621,9 @@ impl<T: TransactionEnv> TransactionEnv for seismic_revm::SeismicTransaction<T> {
 
     fn set_access_list(&mut self, access_list: AccessList) {
         self.base.set_access_list(access_list);
+    }
+
+    fn set_wire_input(&mut self, wire_input: Bytes) {
+        self.wire_input = Some(wire_input);
     }
 }
