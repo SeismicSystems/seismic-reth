@@ -497,8 +497,7 @@ mod tests {
             .disable_balance_check()
             .build(InMemoryBlobStore::default());
         // As in the affordability tests, recovery is outside this validator.
-        let signed: SeismicTransactionSigned =
-            SignableTransaction::<SeismicSignature>::into_signed(tx, signature).into();
+        let signed = SeismicTransactionSigned::new_unhashed(tx.into(), signature);
         let recovered = Recovered::new_unchecked(signed, sender);
         let encoded_length = recovered.encode_2718_len();
         let pooled: SeismicPooledTransaction =
