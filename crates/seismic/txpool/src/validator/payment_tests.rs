@@ -24,7 +24,9 @@ use reth_trie_common::{
     MultiProofTargets, StorageMultiProof, StorageProof, TrieInput,
 };
 use revm::{context::result::InvalidTransaction, database::BundleState};
-use seismic_alloy_consensus::{GasPayment as SignedGasPayment, SeismicSignature, TxSeismic};
+use seismic_alloy_consensus::{
+    GasPayment as SignedGasPayment, PqSignature, SeismicSignature, TxSeismic,
+};
 use seismic_revm::gas_token_registry::{
     balance_storage_key, token_metadata_slot, SelectedPayment, TokenPrecision, GAS_TOKEN_REGISTRY,
     TOKEN_COUNT_SLOT,
@@ -110,6 +112,15 @@ fn validator(
     )
 }
 
+/// An ML-DSA-65 signature of the right shape, which pooled conversions require. It does not
+/// verify: these tests supply the sender themselves.
+fn full_width_pq_signature() -> SeismicSignature {
+    SeismicSignature::MlDsa65(PqSignature::new(
+        vec![0; PqSignature::PUBLIC_KEY_LEN].into(),
+        vec![0; PqSignature::SIGNATURE_LEN].into(),
+    ))
+}
+
 fn pooled(selector: SignedGasPayment, value: U256) -> SeismicPooledTransaction {
     let mut tx = TxSeismic {
         chain_id: 5123,
@@ -121,11 +132,8 @@ fn pooled(selector: SignedGasPayment, value: U256) -> SeismicPooledTransaction {
         ..Default::default()
     };
     tx.seismic_elements.expires_at_block = u64::MAX;
-    let signed: SeismicTransactionSigned = SignableTransaction::<SeismicSignature>::into_signed(
-        tx,
-        SeismicSignature::dummy_ml_dsa65(),
-    )
-    .into();
+    let signed: SeismicTransactionSigned =
+        SignableTransaction::<SeismicSignature>::into_signed(tx, full_width_pq_signature()).into();
     let recovered = Recovered::new_unchecked(signed, sender());
     let len = recovered.encode_2718_len();
     SeismicPooledTransaction::new(recovered, len)
@@ -160,11 +168,8 @@ fn with_nonce_and_price(
     };
     tx.nonce = nonce;
     tx.gas_price = gas_price;
-    let signed: SeismicTransactionSigned = SignableTransaction::<SeismicSignature>::into_signed(
-        tx,
-        SeismicSignature::dummy_ml_dsa65(),
-    )
-    .into();
+    let signed: SeismicTransactionSigned =
+        SignableTransaction::<SeismicSignature>::into_signed(tx, full_width_pq_signature()).into();
     let encoded_length = signed.encode_2718_len();
     SeismicPooledTransaction::new(Recovered::new_unchecked(signed, sender()), encoded_length)
 }
