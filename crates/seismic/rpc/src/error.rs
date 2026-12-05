@@ -142,6 +142,11 @@ impl FromEvmHalt<HaltReason> for SeismicEthApiError {
 #[cfg(test)]
 mod tests {
     use crate::error::SeismicEthApiError;
+    use alloy_primitives::B256;
+    use reth_evm::block::{BlockExecutionError, BlockValidationError};
+    use reth_provider::ProviderError;
+    use reth_rpc_eth_types::{EthApiError, RpcInvalidTransactionError};
+    use revm::context_interface::result::{EVMError, InvalidTransaction};
 
     #[test]
     fn payment_amounts_are_redacted_from_direct_and_block_simulation_errors() {
@@ -233,6 +238,33 @@ mod tests {
                 assert_eq!(wire.message(), "intrinsic gas too low");
                 assert!(wire.data().is_none());
             }
+        }
+    }
+
+    /// A post-quantum signature on a transaction shape that cannot carry one is rejected by the
+    /// EVM. Simulation and estimation report it as a transaction rejection, never as an internal
+    /// error.
+    #[test]
+    fn pq_signature_inadmissibility_is_a_transaction_rejection_in_seismic_rpc() {
+        let reason = InvalidTransaction::PqSignatureNotSupported;
+        let block_error: EthApiError =
+            BlockExecutionError::Validation(BlockValidationError::InvalidTx {
+                hash: B256::ZERO,
+                error: Box::new(reason.clone()),
+            })
+            .into();
+        let direct = EVMError::<ProviderError>::Transaction(reason.clone());
+        for error in [SeismicEthApiError::from(direct), SeismicEthApiError::from(block_error)] {
+            assert!(matches!(
+                error,
+                SeismicEthApiError::Eth(EthApiError::InvalidTransaction(
+                    RpcInvalidTransactionError::SeismicTx(_)
+                ))
+            ));
+            let wire: jsonrpsee::types::ErrorObjectOwned = error.into();
+            assert_eq!(wire.code(), -32003);
+            assert_eq!(wire.message(), format!("Seismic transaction error: {reason}"));
+            assert!(wire.data().is_none());
         }
     }
 
