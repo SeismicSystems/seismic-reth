@@ -800,6 +800,11 @@ impl From<InvalidTransaction> for RpcInvalidTransactionError {
                 // These reasons contain public metadata, never balance amounts.
                 Self::SeismicTx(err.to_string())
             }
+            InvalidTransaction::PqSignatureNotSupported => {
+                // A post-quantum signature on a transaction shape that cannot carry one is a
+                // deterministic transaction rejection, not an internal RPC error.
+                Self::SeismicTx(err.to_string())
+            }
         }
     }
 }
