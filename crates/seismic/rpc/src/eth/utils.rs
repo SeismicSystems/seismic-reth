@@ -79,6 +79,18 @@ impl SeismicCall {
             Self::SignedRead { signature_gas, .. } => *signature_gas,
         }
     }
+
+    /// Returns the input of a signed request as it was signed: the ciphertext that block
+    /// execution and the transaction pool meter for intrinsic gas, the EIP-7623 floor and the
+    /// EIP-3860 initcode limit. Simulation and estimation meter the same bytes, while executing
+    /// the decrypted calldata. `None` for transparent calls, which are metered on the calldata
+    /// they execute.
+    pub fn wire_input(&self) -> Option<Bytes> {
+        match self {
+            Self::Transparent(_) => None,
+            Self::SignedRead { request, .. } => request.inner.input.input().cloned(),
+        }
+    }
 }
 
 // Resolved signed reads contain plaintext calldata, so `Debug` only identifies the call kind.
