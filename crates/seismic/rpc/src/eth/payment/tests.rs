@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use super::*;
+use alloy_consensus::transaction::Recovered;
 use alloy_primitives::B256;
 use reth_provider::ProviderError;
 use revm::{
@@ -372,7 +373,6 @@ fn permitted_native_override_is_used_and_storage_overrides_stay_forbidden() {
 
 #[test]
 fn simulated_block_snapshot_executes_plaintext_signed_reads_but_live_and_replay_do_not() {
-    use alloy_consensus::{transaction::Recovered, SignableTransaction};
     use alloy_primitives::{Bytes, TxKind};
     use reth_evm::{
         block::BlockExecutorFactory, eth::EthBlockExecutionCtx, execute::BlockExecutor,
@@ -432,25 +432,24 @@ fn simulated_block_snapshot_executes_plaintext_signed_reads_but_live_and_replay_
         };
         let mut executor = config.executor_factory.create_executor(evm, context);
         executor.apply_pre_execution_changes().unwrap();
-        let transaction: SeismicTransactionSigned =
-            SignableTransaction::<SeismicSignature>::into_signed(
-                TxSeismic {
-                    chain_id: reth_chainspec::EthChainSpec::chain_id(config.chain_spec().as_ref()),
-                    gas_price: 1,
-                    gas_limit: 30_000 + TX_SIGNATURE_GAS,
-                    to: TxKind::Call(OTHER),
-                    input: Bytes::from_static(b"plaintext"),
-                    gas_payment: seismic_alloy_consensus::GasPayment::Token(TOKEN),
-                    seismic_elements: TxSeismicElements {
-                        signed_read,
-                        expires_at_block: expires,
-                        ..Default::default()
-                    },
+        let transaction = SeismicTransactionSigned::new_unhashed(
+            TxSeismic {
+                chain_id: reth_chainspec::EthChainSpec::chain_id(config.chain_spec().as_ref()),
+                gas_price: 1,
+                gas_limit: 30_000 + TX_SIGNATURE_GAS,
+                to: TxKind::Call(OTHER),
+                input: Bytes::from_static(b"plaintext"),
+                gas_payment: seismic_alloy_consensus::GasPayment::Token(TOKEN),
+                seismic_elements: TxSeismicElements {
+                    signed_read,
+                    expires_at_block: expires,
                     ..Default::default()
                 },
-                SeismicSignature::dummy_ml_dsa65(),
-            )
-            .into();
+                ..Default::default()
+            }
+            .into(),
+            SeismicSignature::dummy_ml_dsa65(),
+        );
         let mut success = None;
         let result = executor.execute_transaction_with_result_closure(
             Recovered::new_unchecked(transaction, CALLER),
