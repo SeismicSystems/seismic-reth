@@ -257,7 +257,7 @@ dependencies = [
 [[package]]
 name = "alloy-evm"
 version = "0.20.1"
-source = "git+https://github.com/SeismicSystems/seismic-evm.git?rev=ca89e4244db1914e4ba6e5bacd4db582e77d10d0#ca89e4244db1914e4ba6e5bacd4db582e77d10d0"
+source = "git+https://github.com/SeismicSystems/seismic-evm.git?rev=7a2687393cf27b88fb0e755d9a86a913fe4523fb#7a2687393cf27b88fb0e755d9a86a913fe4523fb"
 dependencies = [
  "alloy-consensus",
  "alloy-eips",
@@ -678,7 +678,7 @@ dependencies = [
 [[package]]
 name = "alloy-seismic-evm"
 version = "0.20.1"
-source = "git+https://github.com/SeismicSystems/seismic-evm.git?rev=ca89e4244db1914e4ba6e5bacd4db582e77d10d0#ca89e4244db1914e4ba6e5bacd4db582e77d10d0"
+source = "git+https://github.com/SeismicSystems/seismic-evm.git?rev=7a2687393cf27b88fb0e755d9a86a913fe4523fb#7a2687393cf27b88fb0e755d9a86a913fe4523fb"
 dependencies = [
  "alloy-consensus",
  "alloy-eips",
@@ -5830,7 +5830,7 @@ dependencies = [
 [[package]]
 name = "op-revm"
 version = "10.0.0"
-source = "git+https://github.com/SeismicSystems/seismic-revm.git?rev=f16269fa89f14dc862a03585482f3e58c4e6579f#f16269fa89f14dc862a03585482f3e58c4e6579f"
+source = "git+https://github.com/SeismicSystems/seismic-revm.git?rev=f6513fde6e80cb102e1c922ba0bd52e3eaf7eeac#f6513fde6e80cb102e1c922ba0bd52e3eaf7eeac"
 dependencies = [
  "auto_impl",
  "revm",
@@ -10503,7 +10503,7 @@ dependencies = [
 [[package]]
 name = "revm"
 version = "29.0.0"
-source = "git+https://github.com/SeismicSystems/seismic-revm.git?rev=f16269fa89f14dc862a03585482f3e58c4e6579f#f16269fa89f14dc862a03585482f3e58c4e6579f"
+source = "git+https://github.com/SeismicSystems/seismic-revm.git?rev=f6513fde6e80cb102e1c922ba0bd52e3eaf7eeac#f6513fde6e80cb102e1c922ba0bd52e3eaf7eeac"
 dependencies = [
  "revm-bytecode",
  "revm-context",
@@ -10521,7 +10521,7 @@ dependencies = [
 [[package]]
 name = "revm-bytecode"
 version = "6.2.2"
-source = "git+https://github.com/SeismicSystems/seismic-revm.git?rev=f16269fa89f14dc862a03585482f3e58c4e6579f#f16269fa89f14dc862a03585482f3e58c4e6579f"
+source = "git+https://github.com/SeismicSystems/seismic-revm.git?rev=f6513fde6e80cb102e1c922ba0bd52e3eaf7eeac#f6513fde6e80cb102e1c922ba0bd52e3eaf7eeac"
 dependencies = [
  "bitvec",
  "phf 0.13.1",
@@ -10532,7 +10532,7 @@ dependencies = [
 [[package]]
 name = "revm-context"
 version = "9.0.2"
-source = "git+https://github.com/SeismicSystems/seismic-revm.git?rev=f16269fa89f14dc862a03585482f3e58c4e6579f#f16269fa89f14dc862a03585482f3e58c4e6579f"
+source = "git+https://github.com/SeismicSystems/seismic-revm.git?rev=f6513fde6e80cb102e1c922ba0bd52e3eaf7eeac#f6513fde6e80cb102e1c922ba0bd52e3eaf7eeac"
 dependencies = [
  "bitvec",
  "cfg-if",
@@ -10548,7 +10548,7 @@ dependencies = [
 [[package]]
 name = "revm-context-interface"
 version = "10.1.0"
-source = "git+https://github.com/SeismicSystems/seismic-revm.git?rev=f16269fa89f14dc862a03585482f3e58c4e6579f#f16269fa89f14dc862a03585482f3e58c4e6579f"
+source = "git+https://github.com/SeismicSystems/seismic-revm.git?rev=f6513fde6e80cb102e1c922ba0bd52e3eaf7eeac#f6513fde6e80cb102e1c922ba0bd52e3eaf7eeac"
 dependencies = [
  "alloy-eip2930",
  "alloy-eip7702",
@@ -10563,7 +10563,7 @@ dependencies = [
 [[package]]
 name = "revm-database"
 version = "7.0.5"
-source = "git+https://github.com/SeismicSystems/seismic-revm.git?rev=f16269fa89f14dc862a03585482f3e58c4e6579f#f16269fa89f14dc862a03585482f3e58c4e6579f"
+source = "git+https://github.com/SeismicSystems/seismic-revm.git?rev=f6513fde6e80cb102e1c922ba0bd52e3eaf7eeac#f6513fde6e80cb102e1c922ba0bd52e3eaf7eeac"
 dependencies = [
  "alloy-eips",
  "revm-bytecode",
@@ -10576,7 +10576,7 @@ dependencies = [
 [[package]]
 name = "revm-database-interface"
 version = "7.0.5"
-source = "git+https://github.com/SeismicSystems/seismic-revm.git?rev=f16269fa89f14dc862a03585482f3e58c4e6579f#f16269fa89f14dc862a03585482f3e58c4e6579f"
+source = "git+https://github.com/SeismicSystems/seismic-revm.git?rev=f6513fde6e80cb102e1c922ba0bd52e3eaf7eeac#f6513fde6e80cb102e1c922ba0bd52e3eaf7eeac"
 dependencies = [
  "auto_impl",
  "either",
@@ -10588,7 +10588,7 @@ dependencies = [
 [[package]]
 name = "revm-handler"
 version = "10.0.0"
-source = "git+https://github.com/SeismicSystems/seismic-revm.git?rev=f16269fa89f14dc862a03585482f3e58c4e6579f#f16269fa89f14dc862a03585482f3e58c4e6579f"
+source = "git+https://github.com/SeismicSystems/seismic-revm.git?rev=f6513fde6e80cb102e1c922ba0bd52e3eaf7eeac#f6513fde6e80cb102e1c922ba0bd52e3eaf7eeac"
 dependencies = [
  "auto_impl",
  "derive-where",
@@ -10606,7 +10606,7 @@ dependencies = [
 [[package]]
 name = "revm-inspector"
 version = "10.0.0"
-source = "git+https://github.com/SeismicSystems/seismic-revm.git?rev=f16269fa89f14dc862a03585482f3e58c4e6579f#f16269fa89f14dc862a03585482f3e58c4e6579f"
+source = "git+https://github.com/SeismicSystems/seismic-revm.git?rev=f6513fde6e80cb102e1c922ba0bd52e3eaf7eeac#f6513fde6e80cb102e1c922ba0bd52e3eaf7eeac"
 dependencies = [
  "auto_impl",
  "either",
@@ -10648,7 +10648,7 @@ dependencies = [
 [[package]]
 name = "revm-interpreter"
 version = "25.0.2"
-source = "git+https://github.com/SeismicSystems/seismic-revm.git?rev=f16269fa89f14dc862a03585482f3e58c4e6579f#f16269fa89f14dc862a03585482f3e58c4e6579f"
+source = "git+https://github.com/SeismicSystems/seismic-revm.git?rev=f6513fde6e80cb102e1c922ba0bd52e3eaf7eeac#f6513fde6e80cb102e1c922ba0bd52e3eaf7eeac"
 dependencies = [
  "revm-bytecode",
  "revm-context-interface",
@@ -10660,7 +10660,7 @@ dependencies = [
 [[package]]
 name = "revm-precompile"
 version = "27.0.0"
-source = "git+https://github.com/SeismicSystems/seismic-revm.git?rev=f16269fa89f14dc862a03585482f3e58c4e6579f#f16269fa89f14dc862a03585482f3e58c4e6579f"
+source = "git+https://github.com/SeismicSystems/seismic-revm.git?rev=f6513fde6e80cb102e1c922ba0bd52e3eaf7eeac#f6513fde6e80cb102e1c922ba0bd52e3eaf7eeac"
 dependencies = [
  "ark-bls12-381",
  "ark-bn254",
@@ -10684,7 +10684,7 @@ dependencies = [
 [[package]]
 name = "revm-primitives"
 version = "20.2.1"
-source = "git+https://github.com/SeismicSystems/seismic-revm.git?rev=f16269fa89f14dc862a03585482f3e58c4e6579f#f16269fa89f14dc862a03585482f3e58c4e6579f"
+source = "git+https://github.com/SeismicSystems/seismic-revm.git?rev=f6513fde6e80cb102e1c922ba0bd52e3eaf7eeac#f6513fde6e80cb102e1c922ba0bd52e3eaf7eeac"
 dependencies = [
  "alloy-primitives",
  "num_enum",
@@ -10695,7 +10695,7 @@ dependencies = [
 [[package]]
 name = "revm-state"
 version = "7.0.5"
-source = "git+https://github.com/SeismicSystems/seismic-revm.git?rev=f16269fa89f14dc862a03585482f3e58c4e6579f#f16269fa89f14dc862a03585482f3e58c4e6579f"
+source = "git+https://github.com/SeismicSystems/seismic-revm.git?rev=f6513fde6e80cb102e1c922ba0bd52e3eaf7eeac#f6513fde6e80cb102e1c922ba0bd52e3eaf7eeac"
 dependencies = [
  "bitflags 2.10.0",
  "revm-bytecode",
@@ -11218,7 +11218,7 @@ dependencies = [
 [[package]]
 name = "seismic-alloy-consensus"
 version = "0.0.1"
-source = "git+https://github.com/SeismicSystems/seismic-alloy.git?rev=7823165bd48fa0ba55636450552ddf22d2fa3a4a#7823165bd48fa0ba55636450552ddf22d2fa3a4a"
+source = "git+https://github.com/SeismicSystems/seismic-alloy.git?rev=d3aa72374a9cb635465f1aafb592fb50247ba1a7#d3aa72374a9cb635465f1aafb592fb50247ba1a7"
 dependencies = [
  "alloy-consensus",
  "alloy-dyn-abi",
@@ -11246,7 +11246,7 @@ dependencies = [
 [[package]]
 name = "seismic-alloy-genesis"
 version = "0.0.1"
-source = "git+https://github.com/SeismicSystems/seismic-alloy.git?rev=7823165bd48fa0ba55636450552ddf22d2fa3a4a#7823165bd48fa0ba55636450552ddf22d2fa3a4a"
+source = "git+https://github.com/SeismicSystems/seismic-alloy.git?rev=d3aa72374a9cb635465f1aafb592fb50247ba1a7#d3aa72374a9cb635465f1aafb592fb50247ba1a7"
 dependencies = [
  "alloy-genesis",
  "alloy-primitives",
@@ -11259,7 +11259,7 @@ dependencies = [
 [[package]]
 name = "seismic-alloy-network"
 version = "0.0.1"
-source = "git+https://github.com/SeismicSystems/seismic-alloy.git?rev=7823165bd48fa0ba55636450552ddf22d2fa3a4a#7823165bd48fa0ba55636450552ddf22d2fa3a4a"
+source = "git+https://github.com/SeismicSystems/seismic-alloy.git?rev=d3aa72374a9cb635465f1aafb592fb50247ba1a7#d3aa72374a9cb635465f1aafb592fb50247ba1a7"
 dependencies = [
  "alloy-consensus",
  "alloy-eip7702",
@@ -11290,7 +11290,7 @@ dependencies = [
 [[package]]
 name = "seismic-alloy-provider"
 version = "0.0.1"
-source = "git+https://github.com/SeismicSystems/seismic-alloy.git?rev=7823165bd48fa0ba55636450552ddf22d2fa3a4a#7823165bd48fa0ba55636450552ddf22d2fa3a4a"
+source = "git+https://github.com/SeismicSystems/seismic-alloy.git?rev=d3aa72374a9cb635465f1aafb592fb50247ba1a7#d3aa72374a9cb635465f1aafb592fb50247ba1a7"
 dependencies = [
  "alloy-chains",
  "alloy-contract",
@@ -11312,7 +11312,7 @@ dependencies = [
 [[package]]
 name = "seismic-alloy-rpc-types"
 version = "0.0.1"
-source = "git+https://github.com/SeismicSystems/seismic-alloy.git?rev=7823165bd48fa0ba55636450552ddf22d2fa3a4a#7823165bd48fa0ba55636450552ddf22d2fa3a4a"
+source = "git+https://github.com/SeismicSystems/seismic-alloy.git?rev=d3aa72374a9cb635465f1aafb592fb50247ba1a7#d3aa72374a9cb635465f1aafb592fb50247ba1a7"
 dependencies = [
  "alloy-consensus",
  "alloy-eips",
@@ -11402,7 +11402,7 @@ dependencies = [
 [[package]]
 name = "seismic-revm"
 version = "1.0.0"
-source = "git+https://github.com/SeismicSystems/seismic-revm.git?rev=f16269fa89f14dc862a03585482f3e58c4e6579f#f16269fa89f14dc862a03585482f3e58c4e6579f"
+source = "git+https://github.com/SeismicSystems/seismic-revm.git?rev=f6513fde6e80cb102e1c922ba0bd52e3eaf7eeac#f6513fde6e80cb102e1c922ba0bd52e3eaf7eeac"
 dependencies = [
  "auto_impl",
  "hkdf",
