@@ -5,15 +5,13 @@
 //! For `eth_sendRawTransaction`, we directly call the inner eth api without decryption
 //! See that function's docs for more details
 
-use crate::{
-    eth::transaction::SeismicRpcTxConverter,
-    utils::{
-        parse_request_sender, resolve_seismic_call, seismic_call_to_plaintext_tx,
-        typed_data_tx_to_raw, SeismicCall,
-    },
-    SeismicEthApiError,
+mod pq_signatures;
+
+use crate::utils::{
+    parse_request_sender, resolve_seismic_call, seismic_call_to_plaintext_tx, typed_data_tx_to_raw,
+    SeismicCall,
 };
-use alloy_consensus::{proofs::calculate_transaction_root, BlockHeader};
+use alloy_consensus::proofs::calculate_transaction_root;
 use alloy_dyn_abi::TypedData;
 use alloy_json_rpc::RpcObject;
 use alloy_primitives::{Address, Bytes, B256, U256};
@@ -23,21 +21,19 @@ use alloy_rpc_types::{
 };
 use alloy_rpc_types_eth::{
     simulate::{SimBlock as EthSimBlock, SimulatePayload as EthSimulatePayload, SimulatedBlock},
-    AccountInfo, BlockTransactionsKind, Bundle, EthCallResponse, StateContext,
-    Transaction as RpcEthTransaction, TransactionInfo,
+    AccountInfo, Bundle, EthCallResponse, StateContext, Transaction as RpcEthTransaction,
 };
 use jsonrpsee::{
     core::{async_trait, RegisterMethodError, RpcResult},
     proc_macros::rpc,
-    types::ErrorObjectOwned,
     RpcModule,
 };
 use reth_network_api::PeersInfo;
 use reth_network_peers::NodeRecord;
-use reth_primitives_traits::{Recovered, RecoveredBlock, SignedTransaction};
+use reth_primitives_traits::{Recovered, RecoveredBlock};
 use reth_rpc_eth_api::{
-    helpers::{EthBlocks, EthCall, EthState, EthTransactions, FullEthApi, LoadBlock},
-    AsEthApiError, EthApiTypes, FromEthApiError, RpcBlock, RpcConvert, RpcTypes,
+    helpers::{EthCall, EthState, EthTransactions, FullEthApi},
+    AsEthApiError, EthApiTypes, FromEthApiError, RpcBlock, RpcTypes,
 };
 use reth_rpc_eth_types::{
     simulate::SimulatedBlockExecution, EthApiError, RevertError, RpcInvalidTransactionError,
@@ -547,67 +543,6 @@ fn reconstruct_simulated_blocks<Halt>(
     Ok(reconstructed)
 }
 
-/// The opt-in paths of the endpoints that accept `includePqSignatures`.
-///
-/// They build the response from consensus transactions with
-/// [`SeismicRpcTxConverter::convert_rpc_tx_with_pq_signatures`] instead of the API's response
-/// builder, which redacts post-quantum signatures. Everything else about the response matches
-/// the default path.
-impl<Eth> EthApiExt<Eth>
-where
-    Eth: FullEthApi<Primitives = SeismicPrimitives> + Send + Sync + 'static,
-    jsonrpsee_types::error::ErrorObject<'static>: From<Eth::Error>,
-    Eth::NetworkTypes: RpcTypes<TransactionResponse = RpcEthTransaction<SeismicTxEnvelope>>,
-{
-    /// The full block with post-quantum signature fields on its transactions.
-    async fn rpc_block_with_pq_signatures(
-        &self,
-        block_id: BlockId,
-    ) -> RpcResult<Option<RpcBlock<Eth::NetworkTypes>>> {
-        let Some(block) = LoadBlock::recovered_block(&self.eth_api, block_id).await? else {
-            return Ok(None)
-        };
-        let block = block.clone_into_rpc_block(
-            BlockTransactionsKind::Full,
-            |tx, tx_info| {
-                let (tx, signer) = tx.into_parts();
-                SeismicRpcTxConverter::convert_rpc_tx_with_pq_signatures(tx, signer, tx_info)
-                    .map_err(|error: SeismicEthApiError| -> ErrorObjectOwned { error.into() })
-            },
-            |header, size| {
-                self.eth_api.tx_resp_builder().convert_header(header, size).map_err(Into::into)
-            },
-        )?;
-        Ok(Some(block))
-    }
-
-    /// The transaction at `index` of a block, with its post-quantum signature fields.
-    async fn transaction_by_block_and_index_with_pq_signatures(
-        &self,
-        block_id: BlockId,
-        index: usize,
-    ) -> RpcResult<Option<RpcEthTransaction<SeismicTxEnvelope>>> {
-        let Some(block) = LoadBlock::recovered_block(&self.eth_api, block_id).await? else {
-            return Ok(None)
-        };
-        let Some((signer, tx)) = block.transactions_with_sender().nth(index) else {
-            return Ok(None)
-        };
-        let tx_info = TransactionInfo {
-            hash: Some(*tx.tx_hash()),
-            block_hash: Some(block.hash()),
-            block_number: Some(block.number()),
-            base_fee: block.base_fee_per_gas(),
-            index: Some(index as u64),
-        };
-        Ok(Some(SeismicRpcTxConverter::convert_rpc_tx_with_pq_signatures(
-            tx.clone(),
-            *signer,
-            tx_info,
-        )?))
-    }
-}
-
 #[async_trait]
 impl<Eth> EthApiOverrideServer<RpcBlock<Eth::NetworkTypes>> for EthApiExt<Eth>
 where
@@ -995,10 +930,7 @@ where
             ?include_pq_signatures,
             "Serving seismic eth_getBlockByHash"
         );
-        if full && include_pq_signatures == Some(true) {
-            return self.rpc_block_with_pq_signatures(hash.into()).await
-        }
-        Ok(EthBlocks::rpc_block(&self.eth_api, hash.into(), full).await?)
+        self.block_by_id(hash.into(), full, include_pq_signatures).await
     }
 
     async fn block_by_number(
@@ -1014,10 +946,7 @@ where
             ?include_pq_signatures,
             "Serving seismic eth_getBlockByNumber"
         );
-        if full && include_pq_signatures == Some(true) {
-            return self.rpc_block_with_pq_signatures(number.into()).await
-        }
-        Ok(EthBlocks::rpc_block(&self.eth_api, number.into(), full).await?)
+        self.block_by_id(number.into(), full, include_pq_signatures).await
     }
 
     async fn transaction_by_hash(
@@ -1031,17 +960,7 @@ where
             ?include_pq_signatures,
             "Serving seismic eth_getTransactionByHash"
         );
-        let Some(source) = EthTransactions::transaction_by_hash(&self.eth_api, hash).await? else {
-            return Ok(None)
-        };
-        if include_pq_signatures == Some(true) {
-            let (tx, tx_info) = source.split();
-            let (tx, signer) = tx.into_parts();
-            return Ok(Some(SeismicRpcTxConverter::convert_rpc_tx_with_pq_signatures(
-                tx, signer, tx_info,
-            )?))
-        }
-        Ok(Some(source.into_transaction(self.eth_api.tx_resp_builder())?))
+        self.transaction_by_hash_opt_pq(hash, include_pq_signatures).await
     }
 
     async fn transaction_by_block_hash_and_index(
@@ -1057,17 +976,8 @@ where
             ?include_pq_signatures,
             "Serving seismic eth_getTransactionByBlockHashAndIndex"
         );
-        if include_pq_signatures == Some(true) {
-            return self
-                .transaction_by_block_and_index_with_pq_signatures(hash.into(), index.into())
-                .await
-        }
-        Ok(EthTransactions::transaction_by_block_and_tx_index(
-            &self.eth_api,
-            hash.into(),
-            index.into(),
-        )
-        .await?)
+        self.transaction_by_block_and_index_opt_pq(hash.into(), index.into(), include_pq_signatures)
+            .await
     }
 
     async fn transaction_by_block_number_and_index(
@@ -1083,17 +993,12 @@ where
             ?include_pq_signatures,
             "Serving seismic eth_getTransactionByBlockNumberAndIndex"
         );
-        if include_pq_signatures == Some(true) {
-            return self
-                .transaction_by_block_and_index_with_pq_signatures(number.into(), index.into())
-                .await
-        }
-        Ok(EthTransactions::transaction_by_block_and_tx_index(
-            &self.eth_api,
+        self.transaction_by_block_and_index_opt_pq(
             number.into(),
             index.into(),
+            include_pq_signatures,
         )
-        .await?)
+        .await
     }
 }
 
