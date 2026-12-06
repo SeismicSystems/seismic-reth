@@ -13,6 +13,8 @@ pub(crate) mod payment;
 mod pending_block;
 #[cfg(test)]
 mod request_tests;
+#[cfg(test)]
+mod wire_gas_tests;
 
 use crate::{
     eth::transaction::{SeismicRpcTxConverter, SeismicSimTxConverter},
@@ -20,7 +22,7 @@ use crate::{
 };
 use alloy_consensus::constants::KECCAK_EMPTY;
 use alloy_eips::BlockId;
-use alloy_primitives::{Address, B256, U256};
+use alloy_primitives::{Address, Bytes, B256, U256};
 use alloy_rpc_types_eth::{Account, AccountInfo};
 use futures::Future;
 use reth_evm::{ConfigureEvm, SpecFor, TxEnvFor};
@@ -58,42 +60,74 @@ use alloy_primitives::Signature;
 use reth_rpc_convert::SignTxRequestError;
 use seismic_alloy_network::TxSigner;
 
-/// Newtype wrapper around `SeismicTransactionRequest` to implement `SignableTxRequest`
+/// Newtype wrapper around `SeismicTransactionRequest` to implement `SignableTxRequest`.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
-pub struct SignableSeismicTransactionRequest(pub SeismicTransactionRequest);
+#[serde(from = "SeismicTransactionRequest", into = "SeismicTransactionRequest")]
+pub struct SignableSeismicTransactionRequest {
+    /// Underlying Seismic transaction request.
+    pub inner: SeismicTransactionRequest,
+    /// Per-scheme signature verification gas carried by a signed simulation/estimation request
+    /// (`0` for unsigned or ECDSA-signed requests, `ML_DSA_65_SIGNATURE_GAS` for ML-DSA-65).
+    pub signature_gas: u64,
+    /// The input of a signed request as it was signed (the ciphertext), while `inner` carries the
+    /// decrypted calldata to execute. Intrinsic gas, the EIP-7623 floor and the EIP-3860 initcode
+    /// limit are metered on these bytes, exactly as block execution meters the transaction.
+    /// `None` for unsigned requests, which are metered on the calldata they execute.
+    ///
+    /// The ciphertext is 16 bytes longer than the calldata (the AEAD tag), so a signed create
+    /// whose initcode is within 16 bytes of the EIP-3860 limit is refused here, as the same
+    /// transaction is refused by the pool and in a block.
+    pub wire_input: Option<Bytes>,
+}
 
 // Requests can contain decrypted calldata, so `Debug` is intentionally redacted.
 impl fmt::Debug for SignableSeismicTransactionRequest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SignableSeismicTransactionRequest")
-            .field("transaction_type", &self.0.inner.transaction_type)
-            .field("has_seismic_elements", &self.0.seismic_elements.is_some())
+            .field("transaction_type", &self.inner.inner.transaction_type)
+            .field("has_seismic_elements", &self.inner.seismic_elements.is_some())
+            .field("signature_gas", &self.signature_gas)
+            .field("wire_input_len", &self.wire_input.as_ref().map(|input| input.len()))
             .field("request", &"<redacted>")
             .finish()
     }
 }
 
 impl From<SeismicTransactionRequest> for SignableSeismicTransactionRequest {
-    fn from(req: SeismicTransactionRequest) -> Self {
-        Self(req)
+    fn from(inner: SeismicTransactionRequest) -> Self {
+        Self { inner, signature_gas: 0, wire_input: None }
+    }
+}
+
+impl From<(SeismicTransactionRequest, u64, Option<Bytes>)> for SignableSeismicTransactionRequest {
+    fn from(
+        (inner, signature_gas, wire_input): (SeismicTransactionRequest, u64, Option<Bytes>),
+    ) -> Self {
+        Self { inner, signature_gas, wire_input }
+    }
+}
+
+impl From<SignableSeismicTransactionRequest> for SeismicTransactionRequest {
+    fn from(req: SignableSeismicTransactionRequest) -> Self {
+        req.inner
     }
 }
 
 impl From<alloy_rpc_types_eth::TransactionRequest> for SignableSeismicTransactionRequest {
     fn from(req: alloy_rpc_types_eth::TransactionRequest) -> Self {
-        Self(req.into())
+        Self { inner: req.into(), signature_gas: 0, wire_input: None }
     }
 }
 
 impl AsRef<alloy_rpc_types_eth::TransactionRequest> for SignableSeismicTransactionRequest {
     fn as_ref(&self) -> &alloy_rpc_types_eth::TransactionRequest {
-        &self.0.inner
+        &self.inner.inner
     }
 }
 
 impl AsMut<alloy_rpc_types_eth::TransactionRequest> for SignableSeismicTransactionRequest {
     fn as_mut(&mut self) -> &mut alloy_rpc_types_eth::TransactionRequest {
-        &mut self.0.inner
+        &mut self.inner.inner
     }
 }
 
@@ -105,25 +139,25 @@ impl TryIntoTxEnv<seismic_revm::SeismicTransaction<TxEnv>> for SignableSeismicTr
         cfg_env: &CfgEnv<Spec>,
         block_env: &BlockEnv,
     ) -> Result<seismic_revm::SeismicTransaction<TxEnv>, Self::Err> {
-        self.0.validate_seismic_consistency().map_err(|message| {
+        self.inner.validate_seismic_consistency().map_err(|message| {
             reth_rpc_eth_types::EthApiError::InvalidParams(message.to_owned())
         })?;
         let seismic =
-            self.0.inner.transaction_type == Some(seismic_alloy_consensus::SEISMIC_TX_TYPE_ID);
+            self.inner.inner.transaction_type == Some(seismic_alloy_consensus::SEISMIC_TX_TYPE_ID);
         let signed_read = seismic &&
-            self.0.seismic_elements.as_ref().is_some_and(|elements| elements.signed_read);
-        if self.0.gas_payment != seismic_alloy_consensus::GasPayment::Auto && !signed_read {
+            self.inner.seismic_elements.as_ref().is_some_and(|elements| elements.signed_read);
+        if self.inner.gas_payment != seismic_alloy_consensus::GasPayment::Auto && !signed_read {
             return Err(reth_rpc_eth_types::EthApiError::InvalidParams(
                 "explicit gas payment requires an authenticated Seismic signed read".to_owned(),
             )
             .into());
         }
-        let selector = reth_evm::tx::gas_payment_to_env(self.0.gas_payment);
+        let selector = reth_evm::tx::gas_payment_to_env(self.inner.gas_payment);
         // Fee normalization still validates conflicting fields and fee caps. Retain the
         // original maximum cap for revm's maximum affordability, not only the effective
         // execution price computed by the upstream RPC converter.
-        let maximum_price = self.0.inner.max_fee_per_gas;
-        let mut base = self.0.inner.try_into_tx_env(cfg_env, block_env)?;
+        let maximum_price = self.inner.inner.max_fee_per_gas;
+        let mut base = self.inner.inner.try_into_tx_env(cfg_env, block_env)?;
         if let Some(maximum_price) = maximum_price {
             base.gas_price = maximum_price;
             // Missing dynamic priority means zero, not a legacy price equal to
@@ -135,7 +169,9 @@ impl TryIntoTxEnv<seismic_revm::SeismicTransaction<TxEnv>> for SignableSeismicTr
         }
         Ok(seismic_revm::SeismicTransaction::new(base)
             .with_signed_read(signed_read)
-            .with_gas_payment(selector))
+            .with_gas_payment(selector)
+            .with_signature_gas(self.signature_gas)
+            .with_wire_input(self.wire_input))
     }
 }
 

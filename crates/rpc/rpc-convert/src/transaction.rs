@@ -8,7 +8,7 @@ use alloy_consensus::{
     error::ValueError, transaction::Recovered, EthereumTxEnvelope, Sealable, TxEip4844,
 };
 use alloy_network::Network;
-use alloy_primitives::{Address, TxKind, U256};
+use alloy_primitives::{Address, Bytes, TxKind, U256};
 use alloy_rpc_types_eth::{
     request::{TransactionInputError, TransactionRequest},
     Transaction, TransactionInfo,
@@ -137,6 +137,15 @@ pub trait RpcConvert: Send + Sync + Unpin + Clone + Debug + 'static {
         &self,
         request: RpcTxReq<Self::Network>,
     ) -> Result<TxTy<Self::Primitives>, Self::Error>;
+
+    /// Returns the input `request` is metered on in `eth_simulateV1` when it differs from the
+    /// input of the transaction [`Self::build_simulate_v1_transaction`] builds from it, as for a
+    /// signed request whose signed input is a ciphertext of the calldata it executes.
+    ///
+    /// `None`, the default, meters the transaction on its own input.
+    fn sim_wire_input(&self, _request: &RpcTxReq<Self::Network>) -> Option<Bytes> {
+        None
+    }
 
     /// Creates a transaction environment for execution based on `request` with corresponding
     /// `cfg_env` and `block_env`.
@@ -303,6 +312,12 @@ pub trait SimTxConverter<TxReq, SimTx>: Clone + Debug + Unpin + Send + Sync + 's
     ///
     /// See [`SimTxConverter`] for more information.
     fn convert_sim_tx(&self, tx_req: TxReq) -> Result<SimTx, Self::Err>;
+
+    /// Returns the input `tx_req` is metered on when it differs from the input of the `SimTx`
+    /// built from it. See [`RpcConvert::sim_wire_input`].
+    fn sim_wire_input(&self, _tx_req: &TxReq) -> Option<Bytes> {
+        None
+    }
 }
 
 impl<TxReq, SimTx> SimTxConverter<TxReq, SimTx> for ()
@@ -888,6 +903,10 @@ where
             .sim_tx_converter
             .convert_sim_tx(request)
             .map_err(|e| TransactionConversionError(e.to_string()))?)
+    }
+
+    fn sim_wire_input(&self, request: &RpcTxReq<Network>) -> Option<Bytes> {
+        self.sim_tx_converter.sim_wire_input(request)
     }
 
     fn tx_env(

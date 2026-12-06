@@ -24,7 +24,9 @@ use reth_trie_common::{
     MultiProofTargets, StorageMultiProof, StorageProof, TrieInput,
 };
 use revm::{context::result::InvalidTransaction, database::BundleState};
-use seismic_alloy_consensus::{GasPayment as SignedGasPayment, TxSeismic};
+use seismic_alloy_consensus::{
+    GasPayment as SignedGasPayment, PqSignature, SeismicSignature, TxSeismic,
+};
 use seismic_revm::gas_token_registry::{
     balance_storage_key, token_metadata_slot, SelectedPayment, TokenPrecision, GAS_TOKEN_REGISTRY,
     TOKEN_COUNT_SLOT,
@@ -34,8 +36,8 @@ use std::sync::{
     Mutex,
 };
 
-const GAS_LIMIT: u64 = 100_000;
-const GAS_PRICE: u128 = 10_000_000_000;
+const GAS_LIMIT: u64 = 200_000;
+const GAS_PRICE: u128 = 5_000_000_000;
 const GAS_COST: u128 = GAS_LIMIT as u128 * GAS_PRICE;
 
 fn sender() -> Address {
@@ -110,6 +112,15 @@ fn validator(
     )
 }
 
+/// An ML-DSA-65 signature of the right shape, which pooled conversions require. It does not
+/// verify: these tests supply the sender themselves.
+fn full_width_pq_signature() -> SeismicSignature {
+    SeismicSignature::MlDsa65(PqSignature::new(
+        vec![0; PqSignature::PUBLIC_KEY_LEN].into(),
+        vec![0; PqSignature::SIGNATURE_LEN].into(),
+    ))
+}
+
 fn pooled(selector: SignedGasPayment, value: U256) -> SeismicPooledTransaction {
     let mut tx = TxSeismic {
         chain_id: 5123,
@@ -122,7 +133,9 @@ fn pooled(selector: SignedGasPayment, value: U256) -> SeismicPooledTransaction {
     };
     tx.seismic_elements.expires_at_block = u64::MAX;
     let signed: SeismicTransactionSigned =
-        tx.into_signed(Signature::new(U256::from(1), U256::from(1), false)).into();
+        SignableTransaction::<SeismicSignature>::into_signed(tx, full_width_pq_signature())
+            .try_into()
+            .unwrap();
     let recovered = Recovered::new_unchecked(signed, sender());
     let len = recovered.encode_2718_len();
     SeismicPooledTransaction::new(recovered, len)
@@ -158,7 +171,9 @@ fn with_nonce_and_price(
     tx.nonce = nonce;
     tx.gas_price = gas_price;
     let signed: SeismicTransactionSigned =
-        tx.into_signed(Signature::new(U256::from(1), U256::from(1), false)).into();
+        SignableTransaction::<SeismicSignature>::into_signed(tx, full_width_pq_signature())
+            .try_into()
+            .unwrap();
     let encoded_length = signed.encode_2718_len();
     SeismicPooledTransaction::new(Recovered::new_unchecked(signed, sender()), encoded_length)
 }
@@ -236,7 +251,11 @@ async fn replacement_pool_storage_and_payload_iterator_preserve_selectors() {
         assert_eq!(selected.to_consensus(), expected);
         assert_eq!(
             selected.transaction.clone().try_into_pooled().unwrap(),
-            expected.clone().convert::<seismic_alloy_consensus::SeismicTxEnvelope>()
+            Recovered::new_unchecked(
+                seismic_alloy_consensus::SeismicTxEnvelope::try_from(expected.inner().clone())
+                    .unwrap(),
+                expected.signer(),
+            )
         );
         // Payload building marks a state-invalid transaction; dependent nonces must not
         // be selected, even when their signed selector points at another funded asset.
@@ -521,8 +540,11 @@ async fn standard_transactions_use_registered_auto_payment() {
         to: TxKind::Call(token(0x43)),
         ..Default::default()
     };
-    let signed: SeismicTransactionSigned =
-        tx.into_signed(Signature::new(U256::from(1), U256::from(1), false)).into();
+    let signed: SeismicTransactionSigned = SignableTransaction::<Signature>::into_signed(
+        tx,
+        Signature::new(U256::from(1), U256::from(1), false),
+    )
+    .into();
     let recovered = Recovered::new_unchecked(signed, sender());
     let len = recovered.encode_2718_len();
     let validator = validator(client);
@@ -810,8 +832,8 @@ async fn shielded_zero_public_balance_is_eligible_when_maximum_fee_is_zero() {
         ..Default::default()
     };
     tx.seismic_elements.expires_at_block = u64::MAX;
-    let signed: SeismicTransactionSigned =
-        tx.into_signed(Signature::new(U256::from(1), U256::from(1), false)).into();
+    let signed =
+        SeismicTransactionSigned::new_unhashed(tx.into(), SeismicSignature::dummy_ml_dsa65());
     let recovered = Recovered::new_unchecked(signed, sender());
     let len = recovered.encode_2718_len();
     let validator = validator(client);
