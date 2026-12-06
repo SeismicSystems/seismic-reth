@@ -2,19 +2,20 @@
 
 use core::fmt;
 
+use alloy_eips::eip2718::Encodable2718;
 use alloy_primitives::{Address, Bytes, B256};
 use reth_primitives::Recovered;
 use reth_primitives_traits::SignedTransaction;
-use reth_rpc_eth_types::{EthApiError, EthResult};
+use reth_rpc_eth_types::{error::RpcPoolError, EthApiError, EthResult};
 use reth_seismic_primitives::{
     transaction::error::SeismicTxError, SEISMIC_TX_RECENT_BLOCK_LOOKBACK,
 };
 use reth_storage_api::BlockNumReader;
+use reth_transaction_pool::validate::DEFAULT_MAX_TX_INPUT_BYTES;
 use seismic_alloy_consensus::{
     Decodable712, GasPayment, SeismicTxEnvelope, TxSeismicElements, TypedDataRequest,
     SEISMIC_TX_TYPE_ID,
 };
-use seismic_alloy_network::{SeismicReth, TransactionBuilder};
 use seismic_alloy_rpc_types::{SeismicCallRequest, SeismicTransactionRequest};
 
 use crate::ext::ext_decryption_error;
@@ -127,12 +128,16 @@ pub fn resolve_seismic_call(request: SeismicCallRequest) -> Result<SeismicCall, 
             // EIP-712-signed payload as RLP bytes (with `message_version = 2`).
             // Once we have updated our clients and are sure no one is submitting via this path,
             // we can delete this arm and the `TypedData` variant entirely.
-            let signature_gas = typed_request.signature.intrinsic_gas();
-            let req = SeismicTransactionRequest::decode_712(&typed_request)
-                .map_err(|_e| EthApiError::FailedToDecodeSignedTransaction)?;
-            // Bound the calldata before the downstream ECDH/AES decrypt — same limit as the bytes
-            // path, so the guard can't be bypassed by submitting via TypedData instead of Bytes.
-            check_signed_read_input_size(req.inner.input.input().map_or(0, |b| b.len()))?;
+            check_signed_read_input_size(typed_data_input_len(&typed_request))?;
+            let signed = typed_request
+                .decode_tx()
+                .map_err(|_| EthApiError::FailedToDecodeSignedTransaction)?;
+            let envelope: SeismicTxEnvelope = signed.into();
+            check_signed_read_input_size(envelope.encode_2718_len())?;
+            let signature_gas = envelope.signature().intrinsic_gas();
+            let recovered = SignedTransaction::try_into_recovered(envelope)
+                .or(Err(EthApiError::InvalidTransactionSignature))?;
+            let req: SeismicTransactionRequest = recovered.into();
             ensure_signed_read_request(&req)?;
             Ok(SeismicCall::SignedRead { request: req, signature_gas })
         }
@@ -140,8 +145,7 @@ pub fn resolve_seismic_call(request: SeismicCallRequest) -> Result<SeismicCall, 
         SeismicCallRequest::Bytes(bytes) => {
             let tx = recover_raw_seismic_call_tx(&bytes)?;
             let signature_gas = tx.inner().signature().intrinsic_gas();
-            let mut req: SeismicTransactionRequest = tx.inner().clone().into();
-            TransactionBuilder::<SeismicReth>::set_from(&mut req, tx.signer());
+            let req: SeismicTransactionRequest = tx.into();
             ensure_signed_read_request(&req)?;
             Ok(SeismicCall::SignedRead { request: req, signature_gas })
         }
@@ -167,14 +171,10 @@ fn ensure_signed_read_request(request: &SeismicTransactionRequest) -> Result<(),
     Ok(())
 }
 
-/// Reject a signed read whose payload exceeds the configured size cap, before any of the unmetered
-/// decrypt crypto (decode, keccak sighash, signature verification, decapsulation, AES-GCM) runs.
-///
-/// A signed read is a transaction that skips the mempool, so we hold it to the same per-tx size
-/// limit real transactions obey (`--seismic.rpc.max-signed-read-input-bytes`, default
-/// `DEFAULT_MAX_TX_INPUT_BYTES`). Both submission paths gate on this so the bound can't be bypassed
-/// by choosing one format over the other: `len` is the raw tx size on the bytes path, the calldata
-/// size on the typed-data path.
+/// Enforce the configured signed-read byte limit before signature verification and decryption.
+/// The raw path counts the received bytes. The typed path first bounds hex calldata and then
+/// checks the reconstructed envelope, including the KEM ciphertext and signature (ECDSA or
+/// ML-DSA-65).
 fn check_signed_read_input_size(len: usize) -> Result<(), EthApiError> {
     let max = reth_node_core::args::seismic_rpc_args().max_signed_read_input_bytes;
     if len > max {
@@ -183,6 +183,40 @@ fn check_signed_read_input_size(len: usize) -> Result<(), EthApiError> {
             format!("signed-read payload exceeds {max} bytes (got {len})"),
             None::<String>,
         ))));
+    }
+    Ok(())
+}
+
+/// Decoded byte length of a typed-data request's hex `input`, the one field a client can grow
+/// without bound. Zero when the field is missing or not a string, which decoding rejects.
+fn typed_data_input_len(typed_data: &TypedDataRequest) -> usize {
+    typed_data
+        .data
+        .message
+        .get("input")
+        .and_then(|v| v.as_str())
+        .map_or(0, |input| input.strip_prefix("0x").unwrap_or(input).len().div_ceil(2))
+}
+
+/// Re-encode an EIP-712 typed-data transaction submission as EIP-2718 bytes.
+///
+/// The pool refuses any transaction whose encoding exceeds its size limit, and the Seismic pool
+/// keeps the validator default, [`DEFAULT_MAX_TX_INPUT_BYTES`]. That limit is enforced here, first
+/// on the hex calldata and then on the rebuilt envelope (KEM ciphertext and signature included),
+/// so an oversized submission is refused before it is re-encoded, decoded again, hashed and its
+/// signature verified. The JSON-RPC request limit alone allows bodies a hundred times larger.
+pub(crate) fn typed_data_tx_to_raw(typed_data: &TypedDataRequest) -> Result<Bytes, EthApiError> {
+    check_pool_tx_size(typed_data_input_len(typed_data))?;
+    let envelope = SeismicTxEnvelope::decode_712(typed_data)
+        .map_err(|_| EthApiError::FailedToDecodeSignedTransaction)?;
+    check_pool_tx_size(envelope.encode_2718_len())?;
+    Ok(envelope.encoded_2718().into())
+}
+
+/// The error the pool itself returns for a transaction over its size limit.
+const fn check_pool_tx_size(len: usize) -> Result<(), EthApiError> {
+    if len > DEFAULT_MAX_TX_INPUT_BYTES {
+        return Err(EthApiError::PoolError(RpcPoolError::OversizedData));
     }
     Ok(())
 }
@@ -329,7 +363,7 @@ fn seismic_recent_block_hash_error(hash: B256) -> EthApiError {
 mod test {
     use crate::utils::{
         recover_typed_data_request, resolve_seismic_call, seismic_override_call_request,
-        SeismicCall,
+        typed_data_tx_to_raw, SeismicCall,
     };
     use alloy_consensus::SignableTransaction;
     use alloy_eips::eip2718::Encodable2718;
@@ -340,13 +374,15 @@ mod test {
     };
     use alloy_rpc_types::{TransactionInput, TransactionRequest};
     use reth_primitives_traits::SignedTransaction;
+    use reth_rpc_eth_types::{error::RpcPoolError, EthApiError};
     use reth_seismic_primitives::SeismicTransactionSigned;
     use reth_seismic_test_utils::{
         get_seismic_tx, get_signing_address, get_signing_private_key, sign_seismic_tx,
     };
+    use reth_transaction_pool::validate::DEFAULT_MAX_TX_INPUT_BYTES;
     use seismic_alloy_consensus::{
-        GasPayment, InputDecryptionElements, SeismicTxEnvelope, TxSeismic, TxSeismicElements,
-        TypedDataRequest, SEISMIC_TX_TYPE_ID,
+        Decodable712, GasPayment, InputDecryptionElements, SeismicTxEnvelope, TxSeismic,
+        TxSeismicElements, TypedDataRequest, SEISMIC_TX_TYPE_ID,
     };
     use seismic_alloy_rpc_types::{SeismicCallRequest, SeismicTransactionRequest};
     use std::str::FromStr;
@@ -667,6 +703,59 @@ mod test {
     }
 
     #[test]
+    fn typed_read_limit_counts_signature_and_kem_fields() {
+        let cap = reth_node_core::args::seismic_rpc_args().max_signed_read_input_bytes;
+
+        // ML-DSA-65 typed read: calldata alone fits, but full envelope exceeds cap before verify.
+        let SeismicCallRequest::TypedData(mut pq_typed) = signed_seismic_request(true, true) else {
+            unreachable!()
+        };
+        pq_typed.data.message["input"] = format!("0x{}", "00".repeat(cap)).into();
+        let err = resolve_seismic_call(SeismicCallRequest::TypedData(pq_typed)).unwrap_err();
+        assert!(err.to_string().contains("signed-read payload exceeds"), "{err}");
+
+        // ECDSA typed read: same envelope bound enforced before ECDSA recovery.
+        let mut ecdsa_typed = {
+            let SeismicCallRequest::TypedData(t) = signed_seismic_request(true, true) else {
+                unreachable!()
+            };
+            t
+        };
+        ecdsa_typed.signature = seismic_alloy_consensus::SeismicSignature::dummy_ecdsa();
+        ecdsa_typed.data.message["input"] = format!("0x{}", "00".repeat(cap)).into();
+        let err = resolve_seismic_call(SeismicCallRequest::TypedData(ecdsa_typed)).unwrap_err();
+        assert!(err.to_string().contains("signed-read payload exceeds"), "{err}");
+    }
+
+    #[test]
+    fn typed_write_is_bounded_by_the_pool_size_limit() {
+        let SeismicCallRequest::TypedData(typed) = signed_seismic_request(false, true) else {
+            unreachable!()
+        };
+        let oversized = |result: Result<Bytes, EthApiError>| {
+            matches!(result, Err(EthApiError::PoolError(RpcPoolError::OversizedData)))
+        };
+
+        // A well-formed submission converts to the bytes a raw submission would carry.
+        let envelope = SeismicTxEnvelope::decode_712(&typed).unwrap();
+        assert_eq!(typed_data_tx_to_raw(&typed).unwrap(), Bytes::from(envelope.encoded_2718()));
+
+        // Calldata over the limit is refused on its hex length alone. The digits are not hex, so
+        // reaching the decoder would have produced a decode error instead.
+        let mut oversized_input = typed.clone();
+        oversized_input.data.message["input"] =
+            format!("0x{}", "zz".repeat(DEFAULT_MAX_TX_INPUT_BYTES + 1)).into();
+        assert!(oversized(typed_data_tx_to_raw(&oversized_input)));
+
+        // Calldata exactly at the limit passes the first check and is refused once the KEM
+        // ciphertext and the signature are counted, before the envelope is encoded.
+        let mut oversized_envelope = typed;
+        oversized_envelope.data.message["input"] =
+            format!("0x{}", "00".repeat(DEFAULT_MAX_TX_INPUT_BYTES)).into();
+        assert!(oversized(typed_data_tx_to_raw(&oversized_envelope)));
+    }
+
+    #[test]
     fn input_size_gate_rejects_over_and_passes_at_limit() {
         // The shared gate used by both submission paths (bytes via `recover_raw_seismic_call_tx`,
         // typed-data via the `convert_*` arm): at the cap is allowed, one byte over is rejected.
@@ -949,5 +1038,45 @@ mod test {
             .unwrap_err();
             assert!(err.to_string().contains("signed read missing seismic_elements"), "{err}");
         }
+    }
+
+    #[test]
+    fn typed_data_invalid_signature_returns_invalid_transaction_signature() {
+        let mut tx = get_seismic_tx(get_signing_address(), B256::ZERO);
+        tx.seismic_elements.message_version = 2;
+        tx.seismic_elements.signed_read = true;
+
+        // Tampered ML-DSA-65 signature
+        let sig = sign_seismic_tx(&tx, &get_signing_private_key());
+        let pq = sig.as_ml_dsa65().unwrap();
+        let mut tampered_sig = pq.signature().to_vec();
+        tampered_sig[0] ^= 0x01;
+        let bad_pq_sig = seismic_alloy_consensus::SeismicSignature::MlDsa65(
+            seismic_alloy_consensus::PqSignature::new(
+                pq.public_key().clone(),
+                Bytes::from(tampered_sig),
+            ),
+        );
+        let err = resolve_seismic_call(SeismicCallRequest::TypedData(TypedDataRequest {
+            data: tx.eip712_to_type_data(),
+            signature: bad_pq_sig,
+        }))
+        .unwrap_err();
+        assert!(
+            matches!(err, reth_rpc_eth_types::EthApiError::InvalidTransactionSignature),
+            "expected InvalidTransactionSignature for bad PQ sig, got {err:?}"
+        );
+
+        // Invalid zero ECDSA signature (fails secp256k1 recovery)
+        let bad_ecdsa_sig = seismic_alloy_consensus::SeismicSignature::dummy_ecdsa();
+        let err = resolve_seismic_call(SeismicCallRequest::TypedData(TypedDataRequest {
+            data: tx.eip712_to_type_data(),
+            signature: bad_ecdsa_sig,
+        }))
+        .unwrap_err();
+        assert!(
+            matches!(err, reth_rpc_eth_types::EthApiError::InvalidTransactionSignature),
+            "expected InvalidTransactionSignature for bad ECDSA sig, got {err:?}"
+        );
     }
 }
