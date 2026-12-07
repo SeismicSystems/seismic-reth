@@ -45,7 +45,7 @@ jobs:
        contains(github.event.comment.body, '@claude') &&
        github.event.issue.pull_request &&
        contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association))
-    runs-on: ubuntu-latest
+    runs-on: depot-ubuntu-24.04
     timeout-minutes: 20
     permissions:
       contents: read

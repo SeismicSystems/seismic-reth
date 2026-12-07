@@ -13,7 +13,7 @@ env:
 jobs:
   extract-version:
     name: extract version
-    runs-on: ubuntu-latest
+    runs-on: depot-ubuntu-24.04
     steps:
       - name: Extract version
         run: echo "VERSION=$(echo ${GITHUB_REF#refs/tags/})" >> $GITHUB_OUTPUT
@@ -23,7 +23,7 @@ jobs:
 
   build-reproducible:
     name: build and push reproducible image
-    runs-on: ubuntu-latest
+    runs-on: depot-ubuntu-24.04-8
     needs: extract-version
     permissions:
       packages: write
