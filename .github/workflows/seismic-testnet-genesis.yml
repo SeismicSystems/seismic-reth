@@ -18,7 +18,7 @@ concurrency:
 jobs:
   verify:
     name: Verify public testnet genesis
-    runs-on: ubuntu-latest
+    runs-on: depot-ubuntu-24.04-4
     timeout-minutes: 20
 
     steps:
