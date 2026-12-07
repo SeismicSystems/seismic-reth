@@ -185,6 +185,7 @@ impl ToTxCompact for OpTxEnvelope {
 
 impl FromTxCompact for OpTxEnvelope {
     type TxType = OpTxType;
+    type Signature = Signature;
 
     fn from_tx_compact(buf: &[u8], tx_type: OpTxType, signature: Signature) -> (Self, &[u8]) {
         match tx_type {
@@ -220,14 +221,14 @@ impl FromTxCompact for OpTxEnvelope {
 const DEPOSIT_SIGNATURE: Signature = Signature::new(U256::ZERO, U256::ZERO, false);
 
 impl Envelope for OpTxEnvelope {
-    fn signature(&self) -> &Signature {
-        match self {
+    fn signature(&self) -> alloc::borrow::Cow<'_, Signature> {
+        alloc::borrow::Cow::Borrowed(match self {
             Self::Legacy(tx) => tx.signature(),
             Self::Eip2930(tx) => tx.signature(),
             Self::Eip1559(tx) => tx.signature(),
             Self::Eip7702(tx) => tx.signature(),
             Self::Deposit(_) => &DEPOSIT_SIGNATURE,
-        }
+        })
     }
 
     fn tx_type(&self) -> Self::TxType {
