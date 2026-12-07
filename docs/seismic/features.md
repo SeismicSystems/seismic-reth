@@ -88,28 +88,30 @@ The inputs of a shielded transaction are encrypted and can only be decrypted wit
 
 1. **Client-side Encryption**:
 
-    - Client generates an ephemeral key pair
-    - Uses ephemeral private key + network's public key to generate shared secret via ECDH
-    - Encrypts transaction calldata using shared secret
-    - Includes ephemeral public key in transaction as `encryption_pubkey`
+    - Client fetches the network's ML-KEM-768 encapsulation key (1184 bytes) from `seismic_getTeePublicKey`
+    - Encapsulates to that key, which yields a 1088-byte ciphertext and a shared secret
+    - Encrypts transaction calldata with AES-256-GCM under a key derived from the shared secret
+    - Includes the ML-KEM ciphertext in transaction as `encapsulated_key`
     - Can submit transaction in two ways:
         - Raw transaction bytes (message_version = 0)
         - EIP-712 typed data (message_version = 2)
 
 2. **Network Processing**:
     - Seismic Reth receives encrypted transaction
-    - Uses network private key + transaction's `encryption_pubkey` to regenerate shared secret
+    - Decapsulates the transaction's `encapsulated_key` with the network's ML-KEM-768 decapsulation key to recover the shared secret
     - Decrypts calldata before EVM execution
     - Processes transaction normally after decryption
+
+Calldata is encrypted this way for both ECDSA and ML-DSA-65 signed transactions. The network's ML-KEM-768 key pair is derived from the enclave root key under the HKDF purpose `tx-io-kem-v1`.
 
 ##### _eth_call_ Flow
 
 1. **Client-side Encryption**:
 
-    - Client generates an ephemeral key pair
-    - Uses ephemeral private key + network's public key to generate shared secret via ECDH
-    - Encrypts transaction calldata using shared secret
-    - Includes ephemeral public key in transaction as `encryption_pubkey`
+    - Client fetches the network's ML-KEM-768 encapsulation key (1184 bytes) from `seismic_getTeePublicKey`
+    - Encapsulates to that key, which yields a 1088-byte ciphertext and a shared secret
+    - Encrypts transaction calldata with AES-256-GCM under a request key derived from the shared secret
+    - Includes the ML-KEM ciphertext in transaction as `encapsulated_key`
     - Can submit transaction in two ways:
         - Raw transaction bytes (message_version = 0)
         - EIP-712 typed data (message_version = 2)
@@ -117,14 +119,14 @@ The inputs of a shielded transaction are encrypted and can only be decrypted wit
 2. **Network Processing**:
 
     - Seismic Reth receives encrypted transaction
-    - Uses network private key + transaction's `encryption_pubkey` to regenerate shared secret
+    - Decapsulates the transaction's `encapsulated_key` with the network's ML-KEM-768 decapsulation key to recover the shared secret
     - Decrypts calldata before EVM execution
     - Simulates transaction normally after decryption
-    - Encrypts simulation output using the shared secret
+    - Encrypts simulation output under a response key derived from the same shared secret
 
 3. **Client-side Decryption**:
-    - Uses ephemeral private key + network's public key to generate shared secret via ECDH
-    - Decrypts simulation output using shared secret
+    - Keeps the shared secret from its own encapsulation
+    - Decrypts simulation output with the response key derived from it
 
 #### 3.2 Cryptography Client and Arguments
 
@@ -143,7 +145,7 @@ The `TxSeismic` transaction type contains the following fields:
 -   `gas_limit`: Maximum amount of gas allowed for transaction execution (Tg). Must be paid upfront and cannot be increased
 -   `to`: 160-bit recipient address for message calls, or empty (∅) for contract creation (Tt)
 -   `value`: Amount of Wei to transfer to recipient or endow to new contract (Tv)
--   `encryption_pubkey`: 33-byte public key used to encrypt transaction output
+-   `encapsulated_key`: 1088-byte ML-KEM-768 ciphertext encapsulated to the network's key. Both sides derive the calldata encryption keys from the shared secret it carries
 -   `message_version`: Version number of the message format to support EIP-712 `TypedData`
 -   `input`: Variable length byte array containing encrypted input
 
@@ -199,6 +201,10 @@ We have modified several RPC endpoints to support shielded features:
     -   **`eth_estimateGas`**:
         -   Accepts three types of shielded transaction format:
             -   `TransactionRequest`: Standard transaction call request with additional fields. Since this format of request is unsigned, `msg.sender` is overridden to `None`
+        -   A signed request is metered on the ciphertext it signs (intrinsic gas, the EIP-7623 floor and the EIP-3860 initcode limit), as the pool and block execution meter the transaction. The same holds for signed `eth_call`, `eth_callMany` and `eth_simulateV1`. See [Gas estimates for shielded requests](pqc-audit.md#gas-estimates-for-shielded-requests).
+    -   **Endpoints that return transaction objects**:
+        -   ML-DSA-65 transactions are returned in the Ethereum-compatible redacted form (`r/s/v/yParity = "0x0"`, exact `hash` and `from`) on every endpoint, subscription and filter.
+        -   `eth_getBlockByHash`, `eth_getBlockByNumber`, `eth_getTransactionByHash`, `eth_getTransactionByBlockHashAndIndex` and `eth_getTransactionByBlockNumberAndIndex` take an optional trailing `includePqSignatures`; `true` adds `signatureScheme`, `pqPublicKey` and `pqSignature`. See [`includePqSignatures`](pqc-audit.md#includepqsignatures).
 
 -   **SeismicAPI RPC Endpoints**
 
