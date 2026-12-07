@@ -82,7 +82,7 @@ pub const SEISMIC_TESTNET_GENESIS_HASH: B256 =
 /// `seismic-reth genesis-hash --chain crates/seismic/chainspec/res/genesis/dev.json`
 /// The `genesis_header_hash` test recomputes it and fails on drift.
 pub const SEISMIC_DEV_GENESIS_HASH: B256 =
-    b256!("0x48249c2c20530eee033a05145992a3426c9024fa5e683ea021d1aecb067ed290");
+    b256!("0x97de9c7f558a4308f5856e6154674834280d4b9f253ba5b5fa66fa280bd88683");
 
 /// Seismic devnet specification
 ///
@@ -261,11 +261,16 @@ mod tests {
             !SEISMIC_DEV.genesis.alloc.contains_key(&legacy_token),
             "dev must not preseed a nonzero public balance at the obsolete token address"
         );
-        let holder = address!("976ea74026e726554db657fa54763abd0c3a0aa9");
+        let holder = address!("477ab7ff4f9935af0efb95ed25ddb0fdc8227d2d");
         assert!(
             SEISMIC_DEV.genesis.alloc.get(&holder).unwrap().balance.is_zero(),
             "the token-only holder must be funded with tokens through execution"
         );
+        // Both PQ dev accounts and standard Anvil/Foundry ECDSA dev accounts are pre-funded.
+        let pq_dev0 = address!("dac2eeA5223bdBAF674052f58B48504D8b4fdC03");
+        let ecdsa_dev0 = address!("f39Fd6e51aad88F6F4ce6aB8827279cffFb92266");
+        assert!(!SEISMIC_DEV.genesis.alloc.get(&pq_dev0).unwrap().balance.is_zero());
+        assert!(!SEISMIC_DEV.genesis.alloc.get(&ecdsa_dev0).unwrap().balance.is_zero());
         for address in [
             address!("57ab1ed011a20000000000000000000000000000"),
             address!("c4120d2e54b07854ab8b96512fd8eedf3fc415d3"),
@@ -281,6 +286,29 @@ mod tests {
                     .is_some_and(|code| !code.is_empty()),
                 "proxy and ProxyAdmin must remain allocated"
             );
+        }
+    }
+
+    /// The owner of the dev registries and the address that owned them before it are funded
+    /// with the same balance, so either can pay for transactions on a dev chain. Only the
+    /// former administers the registries.
+    #[test]
+    fn dev_funds_the_current_and_the_previous_governance_address() {
+        let owner = address!("be4e8867456df63a917746fa59246636095791ff");
+        let previous = address!("d412c5ecd343e264381ff15afc0ad78a67b79f35");
+        let alloc = &SEISMIC_DEV.genesis.alloc;
+
+        let balance = alloc.get(&owner).unwrap().balance;
+        assert!(!balance.is_zero());
+        assert_eq!(alloc.get(&previous).unwrap().balance, balance);
+
+        for owned in [
+            address!("0000000000000000000000000000506172616d73"), // ProtocolParams
+            address!("0000000000000000000000476173546f6b656e73"), // GasTokenRegistry
+            address!("1000000000000000000000000000000000000007"), // KeyRotationRegistry
+        ] {
+            let storage = alloc.get(&owned).unwrap().storage.as_ref().unwrap();
+            assert_eq!(storage.get(&B256::ZERO), Some(&owner.into_word()), "{owned}");
         }
     }
 

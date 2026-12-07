@@ -7,22 +7,27 @@
 
 mod common;
 use crate::common::e2e::{ensure_mock_purpose_keys, seismic_payload_attributes, test_chain_spec};
-use alloy_consensus::{SignableTransaction, TxLegacy};
+use alloy_consensus::{SignableTransaction, TxEip2930};
 use alloy_eips::eip2718::Encodable2718;
 use alloy_genesis::GenesisAccount;
-use alloy_primitives::{Address, Bytes, TxKind, B256, U256};
+use alloy_network::TxSigner;
+use alloy_primitives::{hex, Address, Bytes, TxKind, B256, U256};
 use alloy_rpc_types::Block;
-use alloy_signer::SignerSync;
-use alloy_signer_local::PrivateKeySigner;
 use jsonrpsee::{core::client::ClientT, http_client::HttpClientBuilder, rpc_params};
 use reth_chainspec::make_genesis_header;
 use reth_primitives_traits::SealedHeader;
 use reth_provider::StateProviderFactory;
 use reth_seismic_node::node::SeismicNode;
 use reth_seismic_rpc::ext::{EthApiOverrideClient, COMPATIBILITY_BALANCE};
-use reth_seismic_test_utils::get_signed_seismic_tx_bytes;
-use seismic_revm::gas_token_registry::{
-    balance_storage_key, token_metadata_slot, TokenPrecision, GAS_TOKEN_REGISTRY, TOKEN_COUNT_SLOT,
+use reth_seismic_test_utils::{get_signed_seismic_tx_bytes, SIGNING_KEY_SEED};
+use seismic_alloy_consensus::SeismicTxEnvelope;
+use seismic_alloy_network::wallet::PqSigner;
+use seismic_revm::{
+    gas_token_registry::{
+        balance_storage_key, token_metadata_slot, TokenPrecision, GAS_TOKEN_REGISTRY,
+        TOKEN_COUNT_SLOT,
+    },
+    handler::TX_SIGNATURE_GAS,
 };
 use std::sync::Arc;
 
@@ -38,10 +43,10 @@ fn storage_write(code: &mut Vec<u8>, slot: U256, value: U256, private: bool) {
 #[tokio::test(flavor = "multi_thread")]
 async fn registered_private_balance_is_not_exposed_by_unsigned_balance_rpcs() -> eyre::Result<()> {
     ensure_mock_purpose_keys();
-    let signer: PrivateKeySigner =
-        "0x92db14e403b83dfe3df233f83dfa3a0d7096f21ca9b0d6d6b8d88b2b4ec1564e".parse()?;
-    let bootstrap: PrivateKeySigner =
-        "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80".parse()?;
+    let signer = PqSigner::from_seed(&hex!(
+        "92db14e403b83dfe3df233f83dfa3a0d7096f21ca9b0d6d6b8d88b2b4ec1564e"
+    ));
+    let bootstrap = PqSigner::from_seed(&SIGNING_KEY_SEED);
     let victim = signer.address();
     let token = Address::with_last_byte(0xee);
     let root = (U256::from(1) << 200usize) + U256::from(3);
@@ -91,18 +96,18 @@ async fn registered_private_balance_is_not_exposed_by_unsigned_balance_rpcs() ->
     // Both bootstrap calls pay natively. No registered token or private balance
     // exists at genesis, and no fee write converts nonzero public storage.
     for (nonce, destination) in [token, GAS_TOKEN_REGISTRY].into_iter().enumerate() {
-        let tx = TxLegacy {
-            chain_id: Some(wallet.chain_id),
+        let mut tx = TxEip2930 {
+            chain_id: wallet.chain_id,
             nonce: nonce as u64,
             gas_price: 20_000_000_000,
-            gas_limit: 200_000,
+            gas_limit: 200_000 + TX_SIGNATURE_GAS,
             to: TxKind::Call(destination),
             ..Default::default()
         };
-        let signature = bootstrap.sign_hash_sync(&tx.signature_hash())?;
+        let signature = bootstrap.sign_transaction(&mut tx).await?;
         let hash = EthApiOverrideClient::<Block>::send_raw_transaction(
             &client,
-            Bytes::from(tx.into_signed(signature).encoded_2718()).into(),
+            Bytes::from(SeismicTxEnvelope::from(tx.into_signed(signature)).encoded_2718()).into(),
         )
         .await?;
         node.advance_block().await?;
