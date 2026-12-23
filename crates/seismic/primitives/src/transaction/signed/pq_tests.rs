@@ -212,7 +212,13 @@ fn try_from_compact_rejects_bad_signatures_without_panicking() {
         SeismicTypedTransaction::Legacy(TxLegacy::default()),
         dummy_pq_signature(),
     ));
+    let mut pq_with_parity = valid.clone();
+    pq_with_parity[0] |= 1;
+    let mut reserved_flag = valid.clone();
+    reserved_flag[0] |= 0x10;
     let rows = [
+        ("PQ signature with ECDSA parity", pq_with_parity),
+        ("reserved transaction flag", reserved_flag),
         ("empty row", Vec::new()),
         ("flags byte only", valid.iter().copied().take(1).collect()),
         ("unknown signature tag", pq_compact_row(0xff, pk_len, sig_len)),
