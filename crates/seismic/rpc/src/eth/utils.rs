@@ -636,7 +636,7 @@ mod test {
         // One byte over the cap is rejected by the size guard, before any decode/recovery crypto.
         let cap = reth_node_core::args::seismic_rpc_args().max_signed_read_input_bytes;
         let data = vec![0u8; cap + 1];
-        let err = super::recover_raw_seismic_call_tx(&data).unwrap_err().to_string().to_lowercase();
+        let err = super::decode_raw_read(&data).unwrap_err().to_string().to_lowercase();
         assert!(err.contains("signed-read payload exceeds"), "{err}");
     }
 
@@ -646,13 +646,13 @@ mod test {
         // check let it through rather than rejecting on size.
         let cap = reth_node_core::args::seismic_rpc_args().max_signed_read_input_bytes;
         let data = vec![0u8; cap];
-        let err = super::recover_raw_seismic_call_tx(&data).unwrap_err().to_string().to_lowercase();
+        let err = super::decode_raw_read(&data).unwrap_err().to_string().to_lowercase();
         assert!(!err.contains("signed-read payload exceeds"), "{err}");
     }
 
     #[test]
     fn input_size_gate_rejects_over_and_passes_at_limit() {
-        // The shared gate used by both submission paths (bytes via `recover_raw_seismic_call_tx`,
+        // The shared gate used by both submission paths (bytes via `decode_raw_read`,
         // typed-data via `decode_bounded`): at the cap is allowed, one byte over is rejected.
         let cap = reth_node_core::args::seismic_rpc_args().max_signed_read_input_bytes;
         assert!(super::check_signed_read_input_size(cap).is_ok());
