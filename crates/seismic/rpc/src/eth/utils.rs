@@ -2,7 +2,7 @@
 
 use core::fmt;
 
-use alloy_primitives::{Address, B256};
+use alloy_primitives::{Address, Bytes, B256};
 use reth_primitives::Recovered;
 use reth_primitives_traits::SignedTransaction;
 use reth_rpc_eth_types::{EthApiError, EthResult};
@@ -18,11 +18,11 @@ use seismic_alloy_network::{SeismicReth, TransactionBuilder};
 use seismic_alloy_rpc_types::{SeismicCallRequest, SeismicTransactionRequest};
 
 use crate::ext::ext_decryption_error;
-use alloy_seismic_evm::secp256k1::SecretKey;
 use seismic_alloy_consensus::InputDecryptionElements;
+use seismic_crypto::pq::TxDecapsulationKey;
 
 /// Override the request for seismic calls
-pub const fn seismic_override_call_request(request: &mut SeismicTransactionRequest) {
+pub fn seismic_override_call_request(request: &mut SeismicTransactionRequest) {
     // If user calls with the standard (unsigned) eth_call,
     // then disregard whatever they put in the from field
     // They will still be able to read public contract functions,
@@ -58,8 +58,38 @@ pub fn recover_typed_data_request<T: SignedTransaction + Decodable712>(
 pub enum SeismicCall {
     /// An unsigned object-form request. Sender-sensitive fields have been sanitized.
     Transparent(SeismicTransactionRequest),
-    /// A signed, call-only request whose `signed_read` intent is covered by its signature.
-    SignedRead(SeismicTransactionRequest),
+    /// A signed, call-only request whose `signed_read` intent is covered by its signature,
+    /// paired with the signature scheme's intrinsic gas (`0` for ECDSA, `ML_DSA_65_SIGNATURE_GAS`
+    /// for ML-DSA-65).
+    SignedRead {
+        /// Decoded and authenticated request.
+        request: SeismicTransactionRequest,
+        /// Per-scheme signature verification gas.
+        signature_gas: u64,
+    },
+}
+
+impl SeismicCall {
+    /// Returns the additional intrinsic signature gas for this call (`0` for transparent or
+    /// ECDSA-signed calls, `ML_DSA_65_SIGNATURE_GAS` for ML-DSA-65-signed calls).
+    pub const fn signature_gas(&self) -> u64 {
+        match self {
+            Self::Transparent(_) => 0,
+            Self::SignedRead { signature_gas, .. } => *signature_gas,
+        }
+    }
+
+    /// Returns the input of a signed request as it was signed: the ciphertext that block
+    /// execution and the transaction pool meter for intrinsic gas, the EIP-7623 floor and the
+    /// EIP-3860 initcode limit. Simulation and estimation meter the same bytes, while executing
+    /// the decrypted calldata. `None` for transparent calls, which are metered on the calldata
+    /// they execute.
+    pub fn wire_input(&self) -> Option<Bytes> {
+        match self {
+            Self::Transparent(_) => None,
+            Self::SignedRead { request, .. } => request.inner.input.input().cloned(),
+        }
+    }
 }
 
 // Resolved signed reads contain plaintext calldata, so `Debug` only identifies the call kind.
@@ -67,7 +97,7 @@ impl fmt::Debug for SeismicCall {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let kind = match self {
             Self::Transparent(_) => "transparent",
-            Self::SignedRead(_) => "signed_read",
+            Self::SignedRead { .. } => "signed_read",
         };
         f.debug_struct("SeismicCall").field("kind", &kind).field("request", &"<redacted>").finish()
     }
@@ -97,21 +127,23 @@ pub fn resolve_seismic_call(request: SeismicCallRequest) -> Result<SeismicCall, 
             // EIP-712-signed payload as RLP bytes (with `message_version = 2`).
             // Once we have updated our clients and are sure no one is submitting via this path,
             // we can delete this arm and the `TypedData` variant entirely.
+            let signature_gas = typed_request.signature.intrinsic_gas();
             let req = SeismicTransactionRequest::decode_712(&typed_request)
                 .map_err(|_e| EthApiError::FailedToDecodeSignedTransaction)?;
             // Bound the calldata before the downstream ECDH/AES decrypt — same limit as the bytes
             // path, so the guard can't be bypassed by submitting via TypedData instead of Bytes.
             check_signed_read_input_size(req.inner.input.input().map_or(0, |b| b.len()))?;
             ensure_signed_read_request(&req)?;
-            Ok(SeismicCall::SignedRead(req))
+            Ok(SeismicCall::SignedRead { request: req, signature_gas })
         }
 
         SeismicCallRequest::Bytes(bytes) => {
             let tx = recover_raw_seismic_call_tx(&bytes)?;
+            let signature_gas = tx.inner().signature().intrinsic_gas();
             let mut req: SeismicTransactionRequest = tx.inner().clone().into();
             TransactionBuilder::<SeismicReth>::set_from(&mut req, tx.signer());
             ensure_signed_read_request(&req)?;
-            Ok(SeismicCall::SignedRead(req))
+            Ok(SeismicCall::SignedRead { request: req, signature_gas })
         }
     }
 }
@@ -136,7 +168,7 @@ fn ensure_signed_read_request(request: &SeismicTransactionRequest) -> Result<(),
 }
 
 /// Reject a signed read whose payload exceeds the configured size cap, before any of the unmetered
-/// decrypt crypto (decode, keccak sighash, secp256k1 recovery, ECDH, AES-GCM) runs.
+/// decrypt crypto (decode, keccak sighash, signature verification, decapsulation, AES-GCM) runs.
 ///
 /// A signed read is a transaction that skips the mempool, so we hold it to the same per-tx size
 /// limit real transactions obey (`--seismic.rpc.max-signed-read-input-bytes`, default
@@ -198,7 +230,7 @@ pub fn parse_request_sender(request: &SeismicTransactionRequest) -> Result<Addre
 /// before their calldata is decrypted with the node's secret key.
 pub fn seismic_call_to_plaintext_tx<P>(
     call: &SeismicCall,
-    secret_key: &SecretKey,
+    secret_key: &TxDecapsulationKey,
     provider: &P,
 ) -> Result<SeismicTransactionRequest, EthApiError>
 where
@@ -206,7 +238,7 @@ where
 {
     match call {
         SeismicCall::Transparent(request) => Ok(request.clone()),
-        SeismicCall::SignedRead(request) => {
+        SeismicCall::SignedRead { request, .. } => {
             ensure_signed_read_request(request)?;
             // Keep this defensive check even though `resolve_seismic_call` establishes the enum's
             // invariant, so direct construction cannot silently skip freshness validation.

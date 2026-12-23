@@ -82,7 +82,7 @@ pub const SEISMIC_TESTNET_GENESIS_HASH: B256 =
 /// `seismic-reth genesis-hash --chain crates/seismic/chainspec/res/genesis/dev.json`
 /// The `genesis_header_hash` test recomputes it and fails on drift.
 pub const SEISMIC_DEV_GENESIS_HASH: B256 =
-    b256!("0x48249c2c20530eee033a05145992a3426c9024fa5e683ea021d1aecb067ed290");
+    b256!("0x97de9c7f558a4308f5856e6154674834280d4b9f253ba5b5fa66fa280bd88683");
 
 /// Seismic devnet specification
 ///

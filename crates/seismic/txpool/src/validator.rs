@@ -60,9 +60,11 @@ where
     /// Pre-populates the recent block hash cache from the client so that validation
     /// works immediately without a cold-start fallback.
     pub fn new(inner: EthTransactionValidator<Client, T>) -> Self {
-        // Seismic execution ignores access lists, including their intrinsic gas.
-        // Configure this here so every Seismic validator uses the same policy,
-        // while standalone Ethereum validators retain EIP-2930 charging.
+        // Seismic execution ignores access lists, including their intrinsic gas. Per-scheme
+        // signature verification gas is supplied by each pooled transaction via
+        // `EthPoolTransaction::additional_intrinsic_gas` (0 for ECDSA, 84,176 for ML-DSA-65).
+        // Configure access-list policy here so every Seismic validator uses the same policy,
+        // while standalone Ethereum validators retain Ethereum's intrinsic gas.
         let inner = inner.with_access_list_gas_charging(false);
         let mut cache = RecentBlockCache::default();
 

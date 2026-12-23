@@ -2,12 +2,10 @@
 
 use alloc::vec::Vec;
 use alloy_consensus::{
-    transaction::{RlpEcdsaDecodableTx, RlpEcdsaEncodableTx},
-    SignableTransaction, Signed, Transaction, TxEip1559, TxEip2930, TxEip4844, TxEip7702, TxLegacy,
-    Typed2718,
+    Signed, Transaction, TxEip1559, TxEip2930, TxEip4844, TxEip7702, TxLegacy, Typed2718,
 };
 use alloy_eips::{
-    eip2718::{Decodable2718, Eip2718Error, Eip2718Result, Encodable2718},
+    eip2718::{Decodable2718, Eip2718Result, Encodable2718},
     eip2930::AccessList,
     eip7702::SignedAuthorization,
 };
@@ -22,16 +20,17 @@ use core::{
 use derive_more::{AsRef, Deref};
 #[cfg(any(test, feature = "reth-codec"))]
 use proptest as _;
+#[cfg(feature = "reth-codec")]
+use reth_codecs::Compact;
 use reth_primitives_traits::{
-    crypto::secp256k1::{recover_signer, recover_signer_unchecked},
-    sync::OnceLock,
-    transaction::signed::RecoveryError,
-    InMemorySize, SignedTransaction, SignerRecoverable,
+    sync::OnceLock, transaction::signed::RecoveryError, InMemorySize, SignedTransaction,
+    SignerRecoverable,
 };
 use revm_context::TxEnv;
 use seismic_alloy_consensus::{
-    InputDecryptionElements, InputDecryptionElementsError, SeismicTxEnvelope,
-    SeismicTypedTransaction, TxSeismic, TxSeismicElements, TxSeismicMetadata,
+    seismic_eip2718_encode, seismic_eip2718_encoded_length, InputDecryptionElements,
+    InputDecryptionElementsError, SeismicSignature, SeismicSigned, SeismicSignedTx,
+    SeismicTxEnvelope, SeismicTypedTransaction, TxSeismic, TxSeismicElements, TxSeismicMetadata,
 };
 use seismic_revm::SeismicTransaction;
 
@@ -44,17 +43,34 @@ use alloy_evm::FromTxWithEncoded;
 /// which can be Seismic(TxSeismic) with additional fields, or Ethereum compatible transactions.
 #[cfg_attr(any(test, feature = "reth-codec"), reth_codecs::add_arbitrary_tests(rlp))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(try_from = "SignedFields"))]
 #[derive(Clone, Eq, AsRef, Deref)]
 pub struct SeismicTransactionSigned {
     /// Transaction hash
     #[cfg_attr(feature = "serde", serde(skip))]
     hash: OnceLock<TxHash>,
     /// The transaction signature values
-    signature: Signature,
+    signature: SeismicSignature,
     /// Raw transaction info
     #[deref]
     #[as_ref]
     transaction: SeismicTypedTransaction,
+}
+
+#[cfg(feature = "serde")]
+#[derive(serde::Deserialize)]
+struct SignedFields {
+    signature: SeismicSignature,
+    transaction: SeismicTypedTransaction,
+}
+
+#[cfg(feature = "serde")]
+impl TryFrom<SignedFields> for SeismicTransactionSigned {
+    type Error = &'static str;
+
+    fn try_from(fields: SignedFields) -> Result<Self, Self::Error> {
+        Self::checked(Self::new_unhashed(fields.transaction, fields.signature))
+    }
 }
 
 // Confidential transaction fields must never be exposed by incidental `Debug` logging.
@@ -70,8 +86,18 @@ impl core::fmt::Debug for SeismicTransactionSigned {
 }
 
 impl SeismicTransactionSigned {
+    fn checked(tx: Self) -> Result<Self, &'static str> {
+        seismic_alloy_consensus::supports_signature(&tx.transaction, &tx.signature)
+            .then_some(tx)
+            .ok_or("unsupported transaction signature")
+    }
+
     /// Creates a new signed transaction from the given transaction, signature and hash.
-    pub fn new(transaction: SeismicTypedTransaction, signature: Signature, hash: B256) -> Self {
+    pub fn new(
+        transaction: SeismicTypedTransaction,
+        signature: SeismicSignature,
+        hash: B256,
+    ) -> Self {
         Self { hash: hash.into(), signature, transaction }
     }
 
@@ -87,20 +113,26 @@ impl SeismicTransactionSigned {
         &self.transaction
     }
 
+    /// Returns the transaction signature.
+    #[inline]
+    pub const fn signature(&self) -> &SeismicSignature {
+        &self.signature
+    }
+
     /// Splits the `SeismicTransactionSigned` into its transaction and signature.
-    pub fn split(self) -> (SeismicTypedTransaction, Signature) {
+    pub fn split(self) -> (SeismicTypedTransaction, SeismicSignature) {
         (self.transaction, self.signature)
     }
 
     /// Creates a new signed transaction from the given transaction and signature without the hash.
     ///
     /// Note: this only calculates the hash on the first [`SeismicTransactionSigned::hash`] call.
-    pub fn new_unhashed(transaction: SeismicTypedTransaction, signature: Signature) -> Self {
+    pub fn new_unhashed(transaction: SeismicTypedTransaction, signature: SeismicSignature) -> Self {
         Self { hash: Default::default(), signature, transaction }
     }
 
     /// Splits the transaction into parts.
-    pub fn into_parts(self) -> (SeismicTypedTransaction, Signature, B256) {
+    pub fn into_parts(self) -> (SeismicTypedTransaction, SeismicSignature, B256) {
         let hash = *self.hash.get_or_init(|| self.recalculate_hash());
         (self.transaction, self.signature, hash)
     }
@@ -108,15 +140,17 @@ impl SeismicTransactionSigned {
 
 impl SignerRecoverable for SeismicTransactionSigned {
     fn recover_signer(&self) -> Result<Address, RecoveryError> {
-        let Self { transaction, signature, .. } = self;
-        let signature_hash = signature_hash(transaction);
-        recover_signer(signature, signature_hash)
+        if !seismic_alloy_consensus::supports_signature(self, &self.signature) {
+            return Err(alloy_consensus::crypto::RecoveryError::new());
+        }
+        self.signature.recover_signer(&self.transaction.signature_hash())
     }
 
     fn recover_signer_unchecked(&self) -> Result<Address, RecoveryError> {
-        let Self { transaction, signature, .. } = self;
-        let signature_hash = signature_hash(transaction);
-        recover_signer_unchecked(signature, signature_hash)
+        if !seismic_alloy_consensus::supports_signature(self, &self.signature) {
+            return Err(alloy_consensus::crypto::RecoveryError::new());
+        }
+        self.signature.recover_signer_unchecked(&self.transaction.signature_hash())
     }
 }
 
@@ -130,69 +164,65 @@ impl SignedTransaction for SeismicTransactionSigned {
     }
 }
 
-macro_rules! impl_from_signed {
+macro_rules! impl_from_ecdsa_signed {
     ($($tx:ident),*) => {
         $(
-            impl From<Signed<$tx>> for SeismicTransactionSigned {
-                fn from(value: Signed<$tx>) -> Self {
-                    let(tx,sig,hash) = value.into_parts();
-                    Self::new(tx.into(), sig, hash)
+            impl From<Signed<$tx, Signature>> for SeismicTransactionSigned {
+                fn from(value: Signed<$tx, Signature>) -> Self {
+                    let (tx, sig, hash) = value.into_parts();
+                    Self::new(tx.into(), SeismicSignature::Ecdsa(sig), hash)
                 }
             }
         )*
     };
 }
 
-impl_from_signed!(
-    TxLegacy,
+impl_from_ecdsa_signed!(TxLegacy, TxEip2930, TxEip1559, TxEip4844, TxEip7702);
+
+// A generic signed value can carry any signature even when the transaction cannot.
+macro_rules! impl_try_from_signed {
+    ($sig:ty, $into_parts:path, $($tx:ty),+) => {$(
+        impl TryFrom<Signed<$tx, $sig>> for SeismicTransactionSigned {
+            type Error = alloy_rlp::Error;
+
+            fn try_from(value: Signed<$tx, $sig>) -> Result<Self, Self::Error> {
+                let (tx, signature, hash) = $into_parts(value);
+                Self::checked(Self::new(tx.into(), signature.into(), hash))
+                    .map_err(alloy_rlp::Error::Custom)
+            }
+        }
+    )+};
+}
+
+impl_try_from_signed!(Signature, Signed::into_parts, TxSeismic, SeismicTypedTransaction);
+impl_try_from_signed!(
+    SeismicSignature,
+    SeismicSignedTx::into_parts,
     TxEip2930,
     TxEip1559,
-    TxEip4844,
-    TxEip7702,
     TxSeismic,
     SeismicTypedTransaction
 );
 
+// PoolTransaction requires an infallible conversion from its already-recovered pooled envelope.
+// Network ingress checks admissibility on decoding and verifies the sender before this conversion.
 impl From<SeismicTxEnvelope> for SeismicTransactionSigned {
     fn from(value: SeismicTxEnvelope) -> Self {
-        match value {
-            SeismicTxEnvelope::Legacy(tx) => tx.into(),
-            SeismicTxEnvelope::Eip2930(tx) => tx.into(),
-            SeismicTxEnvelope::Eip1559(tx) => tx.into(),
-            SeismicTxEnvelope::Eip4844(tx) => tx.into(),
-            SeismicTxEnvelope::Eip7702(tx) => tx.into(),
-            SeismicTxEnvelope::Seismic(tx) => tx.into(),
-        }
+        let signature = value.signature();
+        let hash = value.tx_hash();
+        Self::new(value.into(), signature, hash)
     }
 }
 
-impl From<SeismicTransactionSigned> for SeismicTxEnvelope {
-    fn from(value: SeismicTransactionSigned) -> Self {
-        let (tx, signature, hash) = value.into_parts();
-        match tx {
-            SeismicTypedTransaction::Legacy(tx) => {
-                Signed::new_unchecked(tx, signature, hash).into()
-            }
-            SeismicTypedTransaction::Eip2930(tx) => {
-                Signed::new_unchecked(tx, signature, hash).into()
-            }
-            SeismicTypedTransaction::Eip1559(tx) => {
-                Signed::new_unchecked(tx, signature, hash).into()
-            }
-            SeismicTypedTransaction::Eip4844(tx) => {
-                Signed::new_unchecked(tx, signature, hash).into()
-            }
-            SeismicTypedTransaction::Seismic(tx) => {
-                Signed::new_unchecked(tx, signature, hash).into()
-            }
-            SeismicTypedTransaction::Eip7702(tx) => {
-                Signed::new_unchecked(tx, signature, hash).into()
-            }
-        }
+impl TryFrom<SeismicTransactionSigned> for SeismicTxEnvelope {
+    type Error = alloy_rlp::Error;
+
+    fn try_from(value: SeismicTransactionSigned) -> Result<Self, Self::Error> {
+        SeismicSigned::<SeismicTypedTransaction>::from(value).try_into()
     }
 }
 
-impl From<SeismicTransactionSigned> for Signed<SeismicTypedTransaction> {
+impl From<SeismicTransactionSigned> for SeismicSigned<SeismicTypedTransaction> {
     fn from(value: SeismicTransactionSigned) -> Self {
         let (tx, sig, hash) = value.into_parts();
         Self::new_unchecked(tx, sig, hash)
@@ -204,6 +234,7 @@ impl From<SeismicTransactionSigned> for Signed<SeismicTypedTransaction> {
 impl FromRecoveredTx<SeismicTransactionSigned> for SeismicTransaction<TxEnv> {
     fn from_recovered_tx(tx: &SeismicTransactionSigned, sender: Address) -> Self {
         let tx_hash = *tx.tx_hash();
+        let signature_gas = tx.signature.intrinsic_gas();
         let base = match &tx.transaction {
             SeismicTypedTransaction::Legacy(tx) => TxEnv::from_recovered_tx(tx, sender),
             SeismicTypedTransaction::Eip2930(tx) => TxEnv::from_recovered_tx(tx, sender),
@@ -218,7 +249,15 @@ impl FromRecoveredTx<SeismicTransactionSigned> for SeismicTransaction<TxEnv> {
             }
             _ => (seismic_revm::GasPayment::Auto, false),
         };
-        let tx = Self { base, tx_hash, decryption_failed: false, signed_read, gas_payment };
+        let tx = Self {
+            base,
+            tx_hash,
+            decryption_failed: false,
+            wire_input: None,
+            signed_read,
+            gas_payment,
+            signature_gas,
+        };
         tracing::debug!(%tx_hash, "converted recovered transaction");
         tx
     }
@@ -233,7 +272,7 @@ impl FromTxWithEncoded<SeismicTransactionSigned> for SeismicTransaction<TxEnv> {
 impl InMemorySize for SeismicTransactionSigned {
     #[inline]
     fn size(&self) -> usize {
-        mem::size_of::<TxHash>() + self.transaction.size() + mem::size_of::<Signature>()
+        mem::size_of::<TxHash>() + self.transaction.size() + self.signature.size()
     }
 }
 
@@ -268,110 +307,40 @@ impl Encodable2718 for SeismicTransactionSigned {
     }
 
     fn encode_2718_len(&self) -> usize {
+        let sig = &self.signature;
         match &self.transaction {
-            SeismicTypedTransaction::Legacy(legacy_tx) => {
-                legacy_tx.eip2718_encoded_length(&self.signature)
-            }
-            SeismicTypedTransaction::Eip2930(access_list_tx) => {
-                access_list_tx.eip2718_encoded_length(&self.signature)
-            }
-            SeismicTypedTransaction::Eip1559(dynamic_fee_tx) => {
-                dynamic_fee_tx.eip2718_encoded_length(&self.signature)
-            }
-            SeismicTypedTransaction::Eip4844(blob_tx) => {
-                blob_tx.eip2718_encoded_length(&self.signature)
-            }
-            SeismicTypedTransaction::Eip7702(set_code_tx) => {
-                set_code_tx.eip2718_encoded_length(&self.signature)
-            }
-            SeismicTypedTransaction::Seismic(seismic_tx) => {
-                seismic_tx.eip2718_encoded_length(&self.signature)
-            }
+            SeismicTypedTransaction::Legacy(tx) => seismic_eip2718_encoded_length(tx, sig),
+            SeismicTypedTransaction::Eip2930(tx) => seismic_eip2718_encoded_length(tx, sig),
+            SeismicTypedTransaction::Eip1559(tx) => seismic_eip2718_encoded_length(tx, sig),
+            SeismicTypedTransaction::Eip4844(tx) => seismic_eip2718_encoded_length(tx, sig),
+            SeismicTypedTransaction::Eip7702(tx) => seismic_eip2718_encoded_length(tx, sig),
+            SeismicTypedTransaction::Seismic(tx) => seismic_eip2718_encoded_length(tx, sig),
         }
     }
 
     fn encode_2718(&self, out: &mut dyn alloy_rlp::BufMut) {
-        let Self { transaction, signature, .. } = self;
-
-        match &transaction {
-            SeismicTypedTransaction::Legacy(legacy_tx) => {
-                // do nothing w/ with_header
-                legacy_tx.eip2718_encode(signature, out)
-            }
-            SeismicTypedTransaction::Eip2930(access_list_tx) => {
-                access_list_tx.eip2718_encode(signature, out)
-            }
-            SeismicTypedTransaction::Eip1559(dynamic_fee_tx) => {
-                dynamic_fee_tx.eip2718_encode(signature, out)
-            }
-            SeismicTypedTransaction::Eip4844(blob_tx) => blob_tx.eip2718_encode(signature, out),
-            SeismicTypedTransaction::Eip7702(set_code_tx) => {
-                set_code_tx.eip2718_encode(signature, out)
-            }
-            SeismicTypedTransaction::Seismic(seismic_tx) => {
-                seismic_tx.eip2718_encode(signature, out)
-            }
+        let sig = &self.signature;
+        match &self.transaction {
+            SeismicTypedTransaction::Legacy(tx) => seismic_eip2718_encode(tx, sig, out),
+            SeismicTypedTransaction::Eip2930(tx) => seismic_eip2718_encode(tx, sig, out),
+            SeismicTypedTransaction::Eip1559(tx) => seismic_eip2718_encode(tx, sig, out),
+            SeismicTypedTransaction::Eip4844(tx) => seismic_eip2718_encode(tx, sig, out),
+            SeismicTypedTransaction::Eip7702(tx) => seismic_eip2718_encode(tx, sig, out),
+            SeismicTypedTransaction::Seismic(tx) => seismic_eip2718_encode(tx, sig, out),
         }
     }
 }
 
+// Decoding goes through `SeismicTxEnvelope`, so blocks and the pool accept exactly the same
+// transactions. That decoder rejects signed reads (an RPC `eth_call` construct that must never
+// execute as a state transition) and the transaction types Seismic does not support.
 impl Decodable2718 for SeismicTransactionSigned {
     fn typed_decode(ty: u8, buf: &mut &[u8]) -> Eip2718Result<Self> {
-        match ty.try_into().map_err(|_| Eip2718Error::UnexpectedType(ty))? {
-            seismic_alloy_consensus::SeismicTxType::Legacy => Err(Eip2718Error::UnexpectedType(0)),
-            seismic_alloy_consensus::SeismicTxType::Eip2930 => {
-                let (tx, signature, hash) = TxEip2930::rlp_decode_signed(buf)?.into_parts();
-                let signed_tx = Self::new_unhashed(SeismicTypedTransaction::Eip2930(tx), signature);
-                signed_tx.hash.get_or_init(|| hash);
-                Ok(signed_tx)
-            }
-            seismic_alloy_consensus::SeismicTxType::Eip1559 => {
-                let (tx, signature, hash) = TxEip1559::rlp_decode_signed(buf)?.into_parts();
-                let signed_tx = Self::new_unhashed(SeismicTypedTransaction::Eip1559(tx), signature);
-                signed_tx.hash.get_or_init(|| hash);
-                Ok(signed_tx)
-            }
-            seismic_alloy_consensus::SeismicTxType::Eip4844 => {
-                let (tx, signature, hash) = TxEip4844::rlp_decode_signed(buf)?.into_parts();
-                let signed_tx = Self::new_unhashed(SeismicTypedTransaction::Eip4844(tx), signature);
-                signed_tx.hash.get_or_init(|| hash);
-                Ok(signed_tx)
-            }
-            seismic_alloy_consensus::SeismicTxType::Eip7702 => {
-                let (tx, signature, hash) = TxEip7702::rlp_decode_signed(buf)?.into_parts();
-                let signed_tx = Self::new_unhashed(SeismicTypedTransaction::Eip7702(tx), signature);
-                signed_tx.hash.get_or_init(|| hash);
-                Ok(signed_tx)
-            }
-            seismic_alloy_consensus::SeismicTxType::Seismic => {
-                let (tx, signature, hash) = TxSeismic::rlp_decode_signed(buf)?.into_parts();
-                // Reject any signed-read seismic tx at decode time. Signed reads are an RPC
-                // `eth_call` construct only and must never be executed as a state transition;
-                // admitting one would let an attacker replay an intercepted signed `eth_call`
-                // payload as a real tx. The gate is enforced on both wire-ingress decoders:
-                //   - here, `SeismicTransactionSigned::typed_decode` (consensus type): block
-                //     ingestion — engine `newPayload`, the block executor's tx iterator, p2p block
-                //     bodies.
-                //   - `SeismicTxEnvelope::typed_decode` (pooled type): txpool admission —
-                //     `eth_sendRawTransaction` and p2p tx-gossip.
-                if tx.seismic_elements.signed_read {
-                    return Err(alloy_rlp::Error::Custom(
-                        "signed-read seismic transactions cannot appear in a block",
-                    )
-                    .into());
-                }
-                let signed_tx = Self::new_unhashed(SeismicTypedTransaction::Seismic(tx), signature);
-                signed_tx.hash.get_or_init(|| hash);
-                Ok(signed_tx)
-            }
-        }
+        SeismicTxEnvelope::typed_decode(ty, buf).map(Into::into)
     }
 
     fn fallback_decode(buf: &mut &[u8]) -> Eip2718Result<Self> {
-        let (transaction, signature) = TxLegacy::rlp_decode_with_signature(buf)?;
-        let signed_tx = Self::new_unhashed(SeismicTypedTransaction::Legacy(transaction), signature);
-
-        Ok(signed_tx)
+        SeismicTxEnvelope::fallback_decode(buf).map(Into::into)
     }
 }
 
@@ -563,8 +532,36 @@ impl reth_codecs::Compact for SeismicTransactionSigned {
         let bitflags = buf.get_u8() as usize;
 
         let sig_bit = bitflags & 1;
-        let (signature, buf) = Signature::from_compact(buf, sig_bit);
+        let (signature, buf) = SeismicSignature::from_compact(buf, sig_bit);
+        let (transaction, buf) = Self::compact_body(buf, bitflags);
 
+        assert!(Self::is_storable(&transaction, &signature), "unsupported stored transaction");
+        (Self { signature, transaction, hash: Default::default() }, buf)
+    }
+
+    /// Fallible decode for DB and static-file rows. A malformed signature (unknown scheme tag,
+    /// truncation, wrong length prefix) or a signature the transaction type cannot carry returns
+    /// `None` without panicking. Only the transaction body still goes through the panicking
+    /// upstream decoders, so the unwind boundary is kept around that part alone.
+    #[cfg(feature = "std")]
+    fn try_from_compact(buf: &[u8], _len: usize) -> Option<(Self, &[u8])> {
+        let (&bitflags, buf) = buf.split_first()?;
+        let bitflags = bitflags as usize;
+
+        let (signature, buf) = SeismicSignature::try_from_compact(buf, bitflags & 1)?;
+        let (transaction, buf) =
+            std::panic::catch_unwind(|| Self::compact_body(buf, bitflags)).ok()?;
+
+        Self::is_storable(&transaction, &signature)
+            .then(|| (Self { signature, transaction, hash: Default::default() }, buf))
+    }
+}
+
+#[cfg(feature = "reth-codec")]
+impl SeismicTransactionSigned {
+    /// Decodes the transaction body that follows the signature in a compact row. `bitflags` is
+    /// the row's leading flags byte.
+    fn compact_body(buf: &[u8], bitflags: usize) -> (SeismicTypedTransaction, &[u8]) {
         let zstd_bit = bitflags >> 3;
         // zstd path: the tx body is decoded from a *separate* decompressed buffer, so we can't
         // cheaply tell how many bytes of the original (compressed) `buf` the frame occupied. We
@@ -572,7 +569,7 @@ impl reth_codecs::Compact for SeismicTransactionSigned {
         // reth's `TransactionSigned`/`OpTypedTransaction` Compact impls, and is sound because a
         // compressed tx is always the terminal field of its enclosing record, so the returned
         // remainder is never read.
-        let (transaction, buf) = if zstd_bit != 0 {
+        if zstd_bit != 0 {
             if cfg!(feature = "std") {
                 reth_zstd_compressors::TRANSACTION_DECOMPRESSOR.with(|decompressor| {
                     let mut decompressor = decompressor.borrow_mut();
@@ -599,9 +596,14 @@ impl reth_codecs::Compact for SeismicTransactionSigned {
         } else {
             let transaction_type = bitflags >> 1;
             SeismicTypedTransaction::from_compact(buf, transaction_type)
-        };
+        }
+    }
 
-        (Self { signature, transaction, hash: Default::default() }, buf)
+    /// Whether a stored row may pair `transaction` with `signature`: the scheme must be
+    /// admissible for the transaction type, and signed reads are never stored.
+    fn is_storable(transaction: &SeismicTypedTransaction, signature: &SeismicSignature) -> bool {
+        seismic_alloy_consensus::supports_signature(transaction, signature) &&
+            !matches!(transaction, SeismicTypedTransaction::Seismic(tx) if tx.seismic_elements.signed_read)
     }
 }
 
@@ -631,29 +633,18 @@ impl<'a> arbitrary::Arbitrary<'a> for SeismicTransactionSigned {
     }
 }
 
-/// Calculates the signing hash for the transaction.
-fn signature_hash(tx: &SeismicTypedTransaction) -> B256 {
-    match tx {
-        SeismicTypedTransaction::Legacy(tx) => tx.signature_hash(),
-        SeismicTypedTransaction::Eip2930(tx) => tx.signature_hash(),
-        SeismicTypedTransaction::Eip1559(tx) => tx.signature_hash(),
-        SeismicTypedTransaction::Eip4844(tx) => tx.signature_hash(),
-        SeismicTypedTransaction::Eip7702(tx) => tx.signature_hash(),
-        SeismicTypedTransaction::Seismic(tx) => tx.signature_hash(),
-    }
-}
-
 /// Bincode-compatible transaction type serde implementations.
 #[cfg(feature = "serde-bincode-compat")]
 pub mod serde_bincode_compat {
+    use alloc::borrow::Cow;
     use alloy_consensus::{
         transaction::serde_bincode_compat::{TxEip1559, TxEip2930, TxEip7702, TxLegacy},
         TxEip4844,
     };
-    use alloy_primitives::{Signature, TxHash};
+    use alloy_primitives::TxHash;
     use reth_primitives_traits::{serde_bincode_compat::SerdeBincodeCompat, SignedTransaction};
-    use seismic_alloy_consensus::serde_bincode_compat::TxSeismic;
-    use serde::{Deserialize, Serialize};
+    use seismic_alloy_consensus::{serde_bincode_compat::TxSeismic, SeismicSignature};
+    use serde::{de::Error, Deserialize, Deserializer, Serialize, Serializer};
 
     /// Bincode-compatible [`super::SeismicTypedTransaction`] serde implementation.
     #[derive(Debug, Serialize, Deserialize)]
@@ -694,30 +685,51 @@ pub mod serde_bincode_compat {
     }
 
     /// Bincode-compatible [`super::SeismicTransactionSigned`] serde implementation.
-    #[derive(Debug, Serialize, Deserialize)]
-    pub struct SeismicTransactionSigned<'a> {
+    #[derive(Debug)]
+    pub struct SeismicTransactionSigned<'a>(Cow<'a, super::SeismicTransactionSigned>);
+
+    #[derive(Serialize, Deserialize)]
+    struct Fields<'a> {
         hash: TxHash,
-        signature: Signature,
+        signature: Cow<'a, SeismicSignature>,
         transaction: SeismicTypedTransaction<'a>,
+    }
+
+    impl Serialize for SeismicTransactionSigned<'_> {
+        fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            Fields {
+                hash: *self.0.tx_hash(),
+                signature: Cow::Borrowed(self.0.signature()),
+                transaction: self.0.transaction().into(),
+            }
+            .serialize(serializer)
+        }
+    }
+
+    impl<'de> Deserialize<'de> for SeismicTransactionSigned<'_> {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            let fields = Fields::deserialize(deserializer)?;
+            let tx = super::SeismicTransactionSigned::try_from(super::SignedFields {
+                transaction: fields.transaction.into(),
+                signature: fields.signature.into_owned(),
+            })
+            .map_err(D::Error::custom)?;
+            if *tx.tx_hash() != fields.hash {
+                return Err(D::Error::custom("transaction hash mismatch"));
+            }
+            Ok(Self(Cow::Owned(tx)))
+        }
     }
 
     impl<'a> From<&'a super::SeismicTransactionSigned> for SeismicTransactionSigned<'a> {
         fn from(value: &'a super::SeismicTransactionSigned) -> Self {
-            Self {
-                hash: *value.tx_hash(),
-                signature: value.signature,
-                transaction: SeismicTypedTransaction::from(&value.transaction),
-            }
+            Self(Cow::Borrowed(value))
         }
     }
 
-    impl<'a> From<SeismicTransactionSigned<'a>> for super::SeismicTransactionSigned {
-        fn from(value: SeismicTransactionSigned<'a>) -> Self {
-            Self {
-                hash: value.hash.into(),
-                signature: value.signature,
-                transaction: value.transaction.into(),
-            }
+    impl From<SeismicTransactionSigned<'_>> for super::SeismicTransactionSigned {
+        fn from(value: SeismicTransactionSigned<'_>) -> Self {
+            value.0.into_owned()
         }
     }
 

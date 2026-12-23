@@ -158,9 +158,21 @@ where
     }
 }
 
+/// Returns per-transaction signature verification gas for pooled transactions.
+pub trait SignatureIntrinsicGas {
+    /// Additional intrinsic gas charged for this transaction's signature scheme.
+    fn signature_intrinsic_gas(&self) -> u64;
+}
+
+impl SignatureIntrinsicGas for SeismicTransactionSigned {
+    fn signature_intrinsic_gas(&self) -> u64 {
+        self.signature().intrinsic_gas()
+    }
+}
+
 impl<Cons, Pooled> EthPoolTransaction for SeismicPooledTransaction<Cons, Pooled>
 where
-    Cons: SignedTransaction + From<Pooled>,
+    Cons: SignedTransaction + From<Pooled> + SignatureIntrinsicGas,
     Pooled: SignedTransaction + TryFrom<Cons>,
     <Pooled as TryFrom<Cons>>::Error: core::error::Error,
 {
@@ -188,6 +200,10 @@ where
         _settings: &KzgSettings,
     ) -> Result<(), BlobTransactionValidationError> {
         Err(BlobTransactionValidationError::NotBlobTransaction(self.ty()))
+    }
+
+    fn additional_intrinsic_gas(&self) -> u64 {
+        self.inner.transaction.signature_intrinsic_gas()
     }
 }
 

@@ -17,8 +17,8 @@ use alloy_rpc_types_eth::{
 };
 use jsonrpsee_types::ErrorObject;
 use reth_evm::{
-    execute::{BlockBuilder, BlockBuilderOutcome, BlockExecutor},
-    Evm,
+    execute::{BlockBuilder, BlockBuilderOutcome, BlockExecutor, ExecutorTx, WithTxEnv},
+    Evm, ToTxEnv, TransactionEnv,
 };
 use reth_primitives_traits::{
     BlockBody as _, BlockTy, NodePrimitives, Recovered, RecoveredBlock, SignedTransaction,
@@ -92,13 +92,19 @@ pub fn execute_transactions<S, T>(
     EthApiError,
 >
 where
-    S: BlockBuilder<Executor: BlockExecutor<Evm: Evm<DB: Database<Error: Into<EthApiError>>>>>,
+    S: BlockBuilder<
+        Executor: BlockExecutor<
+            Evm: Evm<Tx: TransactionEnv, DB: Database<Error: Into<EthApiError>>>,
+        >,
+    >,
     T: RpcConvert<Primitives = S::Primitives>,
 {
     builder.apply_pre_execution_changes()?;
 
     let mut results = Vec::with_capacity(calls.len());
     for call in calls {
+        // The input a signed request is metered on, when it is not the input it executes.
+        let wire_input = tx_resp_builder.sim_wire_input(&call);
         // Resolve transaction, populate missing fields and enforce calls
         // correctness.
         let tx = resolve_transaction(
@@ -112,9 +118,14 @@ where
         // Create transaction with an empty envelope.
         // The effect for a layer-2 execution client is that it does not charge L1 cost.
         let tx = WithEncoded::new(Default::default(), tx);
+        let mut tx_env = ExecutorTx::<S::Executor>::as_executable(&tx).to_tx_env();
+        if let Some(wire_input) = wire_input {
+            tx_env.set_wire_input(wire_input);
+        }
 
-        builder
-            .execute_transaction_with_result_closure(tx, |result| results.push(result.clone()))?;
+        builder.execute_transaction_with_result_closure(WithTxEnv { tx_env, tx }, |result| {
+            results.push(result.clone())
+        })?;
     }
 
     // Pass noop provider to skip state root calculations.
