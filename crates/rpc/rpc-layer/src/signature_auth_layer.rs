@@ -489,6 +489,9 @@ fn parse_address_param(value: Option<&serde_json::Value>, field: &str) -> Result
 }
 
 #[cfg(test)]
+mod pq_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
