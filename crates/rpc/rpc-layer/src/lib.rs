@@ -15,7 +15,7 @@ mod auth_client_layer;
 mod auth_layer;
 mod compression_layer;
 mod jwt_validator;
-/// Single-signature authentication middleware using secp256k1 / Ethereum addresses.
+/// Single-signature authentication middleware using Ethereum addresses.
 pub mod signature_auth_layer;
 
 pub use auth_layer::{AuthService, ResponseFuture};

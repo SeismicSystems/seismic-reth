@@ -9219,8 +9219,6 @@ dependencies = [
  "alloy-rpc-types-engine",
  "alloy-rpc-types-eth",
  "alloy-rpc-types-trace",
- "alloy-signer",
- "alloy-signer-local",
  "alloy-sol-types",
  "clap",
  "http",
@@ -9256,6 +9254,8 @@ dependencies = [
  "reth-tasks",
  "reth-tracing",
  "reth-transaction-pool",
+ "seismic-alloy-consensus",
+ "seismic-alloy-network",
  "serde",
  "serde_json",
  "thiserror 2.0.17",
@@ -9439,7 +9439,6 @@ dependencies = [
 name = "reth-rpc-layer"
 version = "1.7.0"
 dependencies = [
- "alloy-consensus",
  "alloy-dyn-abi",
  "alloy-primitives",
  "alloy-rpc-types-engine",
@@ -9454,6 +9453,8 @@ dependencies = [
  "rand 0.9.2",
  "reqwest",
  "reth-provider",
+ "seismic-alloy-consensus",
+ "seismic-crypto",
  "serde",
  "serde_json",
  "tokio",
@@ -9707,8 +9708,6 @@ dependencies = [
  "alloy-rpc-types-engine",
  "alloy-rpc-types-eth",
  "alloy-seismic-evm",
- "alloy-signer",
- "alloy-signer-local",
  "alloy-sol-types",
  "clap",
  "eyre",

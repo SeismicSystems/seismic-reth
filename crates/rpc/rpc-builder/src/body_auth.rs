@@ -18,7 +18,7 @@ pub use jsonrpsee::server::ServerBuilder;
 /// Default port for the ops RPC server.
 pub const DEFAULT_BODY_AUTH_PORT: u16 = 8552;
 
-/// Server configuration for an RPC server authenticated via secp256k1 signatures.
+/// Server configuration for an RPC server authenticated via request signatures.
 #[derive(Debug)]
 pub struct BodyAuthServerConfig<RpcMiddleware = Identity> {
     /// Where the server should listen.
