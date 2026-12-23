@@ -164,6 +164,17 @@ fn simulated_placeholder_signatures_convert_to_the_redacted_form() {
 }
 
 #[test]
+fn simulated_pq_placeholder_still_requires_a_valid_kem_width() {
+    let mut tx = get_seismic_tx(get_signing_address(), B256::ZERO);
+    tx.seismic_elements.encapsulated_key = Default::default();
+    let simulated = SeismicTransactionSigned::new_unhashed(
+        SeismicTypedTransaction::Seismic(tx),
+        SeismicSignature::dummy_ml_dsa65(),
+    );
+    assert!(super::envelope(simulated).is_err());
+}
+
+#[test]
 fn ecdsa_transactions_are_emitted_unchanged_on_both_paths() {
     let sender = Address::repeat_byte(0x11);
     let (tx, signature) = ecdsa_transaction();
