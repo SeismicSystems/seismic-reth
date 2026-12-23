@@ -12,7 +12,6 @@ workspace = true
 
 [dependencies]
 # seismic
-secp256k1.workspace = true
 seismic-alloy-consensus = { workspace = true, default-features = false, features = ["arbitrary", "serde"] }
 seismic-alloy-genesis.workspace = true
 
@@ -58,7 +57,6 @@ std = [
     "alloy-primitives/std",
     "alloy-rlp?/std",
     "bytes/std",
-    "secp256k1/std",
     "alloy-consensus?/std",
     "alloy-eips?/std",
     "alloy-trie?/std",
@@ -92,7 +90,6 @@ serde = [
     "alloy-trie?/serde",
     "bytes/serde",
     "op-alloy-consensus?/serde",
-    "secp256k1/serde",
     "seismic-alloy-consensus/serde",
 ]
 arbitrary = [
