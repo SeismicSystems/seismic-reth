@@ -96,3 +96,22 @@ fn typed_data_invalid_signature_returns_invalid_transaction_signature() {
         "expected InvalidTransactionSignature for bad ECDSA sig, got {err:?}"
     );
 }
+
+#[test]
+fn typed_calldata_counts_byte_arrays_like_hex_before_decoding() {
+    let SeismicCallRequest::TypedData(mut typed) = signed_seismic_request(false, true) else {
+        unreachable!()
+    };
+    typed.data.message["input"] = serde_json::json!("0x00ff");
+    let raw = typed_data_tx_to_raw(&typed).unwrap();
+    typed.data.message["input"] = serde_json::json!([0, 255]);
+    assert_eq!(typed_data_tx_to_raw(&typed).unwrap(), raw);
+
+    // The same early limit applies even when decoding would fail on an invalid byte.
+    typed.data.message["input"] =
+        serde_json::Value::Array(vec![serde_json::Value::Null; DEFAULT_MAX_TX_INPUT_BYTES + 1]);
+    assert!(matches!(
+        typed_data_tx_to_raw(&typed),
+        Err(EthApiError::PoolError(RpcPoolError::OversizedData))
+    ));
+}
