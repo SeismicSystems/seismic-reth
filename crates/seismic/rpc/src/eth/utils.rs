@@ -112,42 +112,28 @@ impl fmt::Debug for SeismicCall {
 /// an authenticated `signed_read = true` intent so mempool-admissible write transactions cannot be
 /// replayed through simulation RPCs.
 pub fn resolve_seismic_call(request: SeismicCallRequest) -> Result<SeismicCall, EthApiError> {
-    match request {
+    let envelope = match request {
         SeismicCallRequest::TransactionRequest(mut tx_request) => {
             if tx_request.gas_payment != GasPayment::Auto {
                 return Err(EthApiError::InvalidParams(
                     "explicit gas payment requires an authenticated Seismic signed read".to_owned(),
                 ));
             }
-            seismic_override_call_request(&mut tx_request); // null fields that may reveal sensitive
-                                                            // information
-            Ok(SeismicCall::Transparent(tx_request))
+            seismic_override_call_request(&mut tx_request);
+            return Ok(SeismicCall::Transparent(tx_request))
         }
-
         SeismicCallRequest::TypedData(typed_request) => {
-            // TODO(samlaf): this arm exists because `SeismicCallRequest::TypedData` is redundant
-            // with the `Bytes` variant below — clients could submit the same
-            // EIP-712-signed payload as RLP bytes (with `message_version = 2`).
-            // Once we have updated our clients and are sure no one is submitting via this path,
-            // we can delete this arm and the `TypedData` variant entirely.
-            let envelope =
-                typed_data::decode_bounded(&typed_request, check_signed_read_input_size)?;
-            let signature_gas = envelope.signature().intrinsic_gas();
-            let recovered = SignedTransaction::try_into_recovered(envelope)
-                .or(Err(EthApiError::InvalidTransactionSignature))?;
-            let req: SeismicTransactionRequest = recovered.into();
-            ensure_signed_read_request(&req)?;
-            Ok(SeismicCall::SignedRead { request: req, signature_gas })
+            typed_data::decode_bounded(&typed_request, check_signed_read_input_size)?
         }
+        SeismicCallRequest::Bytes(bytes) => decode_raw_read(&bytes)?,
+    };
 
-        SeismicCallRequest::Bytes(bytes) => {
-            let tx = recover_raw_seismic_call_tx(&bytes)?;
-            let signature_gas = tx.inner().signature().intrinsic_gas();
-            let req: SeismicTransactionRequest = tx.into();
-            ensure_signed_read_request(&req)?;
-            Ok(SeismicCall::SignedRead { request: req, signature_gas })
-        }
-    }
+    let signature_gas = envelope.signature().intrinsic_gas();
+    let recovered = SignedTransaction::try_into_recovered(envelope)
+        .or(Err(EthApiError::InvalidTransactionSignature))?;
+    let request = recovered.into();
+    ensure_signed_read_request(&request)?;
+    Ok(SeismicCall::SignedRead { request, signature_gas })
 }
 
 /// Ensure a signed simulation request is authenticated and explicitly call-only.
@@ -185,8 +171,7 @@ fn check_signed_read_input_size(len: usize) -> Result<(), EthApiError> {
     Ok(())
 }
 
-/// Decode a raw EIP-2718 transaction submitted via the `eth_call` bytes path
-/// and recover its signer.
+/// Decode a raw EIP-2718 transaction submitted via the `eth_call` bytes path.
 ///
 /// This is the `eth_call` counterpart of
 /// [`reth_rpc_eth_types::utils::recover_raw_transaction`]. It uses
@@ -194,7 +179,7 @@ fn check_signed_read_input_size(len: usize) -> Result<(), EthApiError> {
 /// seismic read requests (`signed_read = true`) are accepted. Those payloads
 /// are rejected on block / mempool / p2p / `eth_sendRawTransaction` paths to
 /// prevent replay as state-changing transactions.
-fn recover_raw_seismic_call_tx(data: &[u8]) -> EthResult<Recovered<SeismicTxEnvelope>> {
+fn decode_raw_read(data: &[u8]) -> EthResult<SeismicTxEnvelope> {
     if data.is_empty() {
         return Err(EthApiError::EmptyRawTransactionData);
     }
@@ -206,8 +191,7 @@ fn recover_raw_seismic_call_tx(data: &[u8]) -> EthResult<Recovered<SeismicTxEnve
     if !buf.is_empty() {
         return Err(EthApiError::FailedToDecodeSignedTransaction);
     }
-    SignedTransaction::try_into_recovered(transaction)
-        .or(Err(EthApiError::InvalidTransactionSignature))
+    Ok(transaction)
 }
 
 /// Get the sender address from a seismic transaction request.
@@ -243,7 +227,7 @@ where
             let elements = request.seismic_elements.as_ref().ok_or_else(|| {
                 EthApiError::InvalidParams("signed read missing seismic_elements".to_string())
             })?;
-            // Reject stale or expired signed reads before doing any ECDH work.
+            // Reject stale or expired signed reads before decapsulation.
             validate_seismic_freshness(elements, provider)?;
 
             let sender = parse_request_sender(request)?;
