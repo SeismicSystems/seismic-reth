@@ -10,7 +10,6 @@ use crate::common::rpc::get_nonce;
 use alloy_consensus::BlockHeader;
 use alloy_eips::eip2718::Encodable2718;
 use alloy_primitives::{Address, Bytes, TxKind, B256, U256};
-use alloy_signer_local::PrivateKeySigner;
 use alloy_sol_types::SolCall;
 use common::gas_tokens::{deactivateTokenCall, TokenKind, TokenTestContext, GAS_PRICE};
 use reth_primitives_traits::{SealedBlock, SignedTransaction};
@@ -19,6 +18,7 @@ use reth_seismic_engine_primitives::SeismicBuiltPayload;
 use reth_seismic_primitives::SeismicBlock;
 use reth_transaction_pool::TransactionPool;
 use seismic_alloy_consensus::GasPayment;
+use seismic_alloy_network::wallet::PqSigner;
 use seismic_revm::gas_token_registry::{token_metadata_slot, GAS_TOKEN_REGISTRY};
 
 fn mined_hashes(block: &SealedBlock<SeismicBlock>) -> Vec<B256> {
@@ -81,7 +81,7 @@ async fn reorg_out(
 #[tokio::test(flavor = "multi_thread")]
 async fn reorg_reverting_a_token_burn_repromotes_the_pending_sequence() -> eyre::Result<()> {
     let mut context = TokenTestContext::new(false).await?;
-    let signer = PrivateKeySigner::random();
+    let signer = PqSigner::from_seed(&B256::random().0);
     let holder = signer.address();
     let susdc = context.bootstrap(TokenKind::Susdc, holder, false).await?;
     let funded = context.token_balance(&susdc, holder)?;
@@ -136,7 +136,7 @@ async fn reorg_reverting_a_token_burn_repromotes_the_pending_sequence() -> eyre:
 #[tokio::test(flavor = "multi_thread")]
 async fn reorg_reverting_a_deactivation_repromotes_the_explicit_payment() -> eyre::Result<()> {
     let mut context = TokenTestContext::new(false).await?;
-    let signer = PrivateKeySigner::random();
+    let signer = PqSigner::from_seed(&B256::random().0);
     let holder = signer.address();
     let susdc = context.bootstrap(TokenKind::Susdc, holder, false).await?;
     let funded = context.token_balance(&susdc, holder)?;

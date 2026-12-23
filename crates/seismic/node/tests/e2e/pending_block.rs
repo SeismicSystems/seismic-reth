@@ -3,12 +3,11 @@
                                                                    // acceptable
 
 use crate::common::e2e::{
-    ensure_mock_purpose_keys, seismic_payload_attributes, test_chain_spec, SeismicTestNode,
+    ensure_mock_purpose_keys, seismic_payload_attributes, test_chain_spec, transfer_tx_bytes,
+    SeismicTestNode, Wallet,
 };
 use jsonrpsee::{core::client::ClientT, http_client::HttpClientBuilder, rpc_params};
-use reth_e2e_test_utils::{
-    node::NodeTestContext, transaction::TransactionTestContext, wallet::Wallet,
-};
+use reth_e2e_test_utils::node::NodeTestContext;
 use reth_node_builder::{EngineNodeLauncher, Node, NodeBuilder, NodeConfig, NodeHandle};
 use reth_node_core::args::RpcServerArgs;
 use reth_rpc_builder::RpcModuleSelection;
@@ -72,8 +71,7 @@ async fn test_pending_block_timestamp_offset() -> eyre::Result<()> {
 
     // Put a transfer in the pool so the pending block is genuinely built from
     // the mempool rather than echoing an existing block.
-    let raw_tx =
-        TransactionTestContext::transfer_tx_bytes(wallet.chain_id, wallet.inner.clone()).await;
+    let raw_tx = transfer_tx_bytes(wallet.chain_id, wallet.inner.clone()).await;
     let tx_hash: String = client
         .request(
             "eth_sendRawTransaction",

@@ -434,9 +434,8 @@ mod seismic_typed_transaction_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use alloy_primitives::{hex, Bytes, TxKind};
+    use alloy_primitives::{hex, Bytes, Signature, TxKind};
     use bytes::BytesMut;
-    use secp256k1::PublicKey;
 
     #[test]
     fn test_seismic_tx_compact_roundtrip() {
@@ -454,13 +453,7 @@ mod tests {
             )
             .unwrap(),
             seismic_elements: TxSeismicElements {
-                encryption_pubkey: PublicKey::from_slice(
-                    &hex::decode(
-                        "02d211b6b0a191b9469bb3674e9c609f453d3801c3e3fd7e0bb00c6cc1e1d941df",
-                    )
-                    .unwrap(),
-                )
-                .unwrap(),
+                encapsulated_key: vec![0xa5; TxSeismicElements::ENCAPSULATED_KEY_LEN].into(),
                 encryption_nonce: U96::from_str_radix("11856476099097235301", 10).unwrap(),
                 message_version: 85,
                 recent_block_hash: alloy_primitives::B256::from_slice(
@@ -511,8 +504,8 @@ mod tests {
 
         // Check seismic elements
         assert_eq!(
-            tx.seismic_elements.encryption_pubkey.serialize(),
-            decoded_tx.seismic_elements.encryption_pubkey.serialize()
+            tx.seismic_elements.encapsulated_key,
+            decoded_tx.seismic_elements.encapsulated_key
         );
         assert_eq!(
             tx.seismic_elements.encryption_nonce,
@@ -537,10 +530,10 @@ mod tests {
 #[cfg(test)]
 mod compact_remainder_tests {
     use super::*;
-    use alloy_primitives::hex;
+    use alloy_primitives::{hex, Signature};
     use proptest::prelude::*;
     use proptest_arbitrary_interop::arb;
-    use secp256k1::PublicKey;
+    use seismic_alloy_consensus::PqSignature;
 
     fn sample_tx(input: &'static [u8]) -> AlloyTxSeismic {
         AlloyTxSeismic {
@@ -552,13 +545,7 @@ mod compact_remainder_tests {
             to: TxKind::Create,
             value: U256::from(1u64),
             seismic_elements: TxSeismicElements {
-                encryption_pubkey: PublicKey::from_slice(
-                    &hex::decode(
-                        "02d211b6b0a191b9469bb3674e9c609f453d3801c3e3fd7e0bb00c6cc1e1d941df",
-                    )
-                    .unwrap(),
-                )
-                .unwrap(),
+                encapsulated_key: vec![0xa5; TxSeismicElements::ENCAPSULATED_KEY_LEN].into(),
                 encryption_nonce: U96::from(123u64),
                 message_version: 0,
                 recent_block_hash: alloy_primitives::B256::ZERO,
@@ -638,34 +625,36 @@ mod compact_remainder_tests {
         }
     }
 
-    // Roundtrip a Seismic envelope through the non-zstd path (input < 32 bytes) and assert the
-    // whole buffer is consumed — exercises `AlloyTxSeismic::from_compact` via the envelope decoder.
+    // Roundtrip a Seismic envelope (both ML-DSA-65 and ECDSA) through the non-zstd path
+    // (input < 32 bytes) and assert the whole buffer is consumed — exercises
+    // `AlloyTxSeismic::from_compact` via the envelope decoder.
     #[test]
     fn seismic_envelope_consumes_buffer() {
-        let signature = Signature::new(
-            alloy_primitives::b256!(
-                "0x1fd474b1f9404c0c5df43b7620119ffbc3a1c3f942c73b6e14e9f55255ed9b1d"
-            )
-            .into(),
-            alloy_primitives::b256!(
-                "0x29aca24813279a901ec13b5f7bb53385fa1fc627b946592221417ff74a49600d"
-            )
-            .into(),
-            false,
-        );
-        for gas_payment in [
-            GasPayment::Auto,
-            GasPayment::Native,
-            GasPayment::Token(alloy_primitives::Address::with_last_byte(0x43)),
-        ] {
-            let mut tx = sample_tx(&[0x24]);
-            tx.gas_payment = gas_payment;
-            let envelope = SeismicTxEnvelope::Seismic(Signed::new_unhashed(tx, signature));
-            let mut buf = BytesMut::new();
-            let len = Compact::to_compact(&envelope, &mut buf);
-            let (decoded, remainder) = <SeismicTxEnvelope as Compact>::from_compact(&buf, len);
-            assert_eq!(envelope, decoded);
-            assert!(remainder.is_empty(), "left {} unconsumed bytes", remainder.len());
+        let signatures = [
+            SeismicSignature::MlDsa65(PqSignature::new(
+                vec![0x1f; PqSignature::PUBLIC_KEY_LEN].into(),
+                vec![0x29; PqSignature::SIGNATURE_LEN].into(),
+            )),
+            SeismicSignature::Ecdsa(Signature::new(U256::from(1u64), U256::from(2u64), true)),
+        ];
+        for signature in signatures {
+            for gas_payment in [
+                GasPayment::Auto,
+                GasPayment::Native,
+                GasPayment::Token(alloy_primitives::Address::with_last_byte(0x43)),
+            ] {
+                let mut tx = sample_tx(&[0x24]);
+                tx.gas_payment = gas_payment;
+                let envelope = SeismicTxEnvelope::Seismic(SeismicSigned::new_unhashed(
+                    tx,
+                    signature.clone(),
+                ));
+                let mut buf = BytesMut::new();
+                let len = Compact::to_compact(&envelope, &mut buf);
+                let (decoded, remainder) = <SeismicTxEnvelope as Compact>::from_compact(&buf, len);
+                assert_eq!(envelope, decoded);
+                assert!(remainder.is_empty(), "left {} unconsumed bytes", remainder.len());
+            }
         }
     }
 }

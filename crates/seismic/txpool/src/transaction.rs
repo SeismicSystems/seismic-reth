@@ -221,14 +221,15 @@ mod tests {
     use reth_seismic_chainspec::SEISMIC_MAINNET;
     use reth_seismic_primitives::SeismicTransactionSigned;
     use reth_seismic_test_utils::{
-        get_seismic_tx, get_signed_seismic_tx, get_signing_private_key, sign_seismic_tx,
+        get_seismic_tx, get_signed_seismic_tx, get_signing_address, get_signing_private_key,
+        sign_seismic_tx,
     };
     use reth_transaction_pool::{
         blobstore::InMemoryBlobStore, error::InvalidPoolTransactionError,
         validate::EthTransactionValidatorBuilder, PoolTransaction, TransactionOrigin,
         TransactionValidationOutcome,
     };
-    use seismic_alloy_consensus::{GasPayment, SeismicTxEnvelope};
+    use seismic_alloy_consensus::{GasPayment, SeismicSignature, SeismicTxEnvelope};
 
     #[test]
     fn pooled_transaction_debug_redacts_transaction_input() {
@@ -248,7 +249,7 @@ mod tests {
     #[test]
     fn local_backup_wire_and_pooled_conversions_preserve_authenticated_selectors() {
         let key = get_signing_private_key();
-        let sender = Address::from_private_key(&key);
+        let sender = get_signing_address();
         for message_version in [0, 2] {
             for gas_payment in [
                 GasPayment::Auto,
@@ -259,7 +260,10 @@ mod tests {
                 tx.gas_payment = gas_payment;
                 tx.seismic_elements.message_version = message_version;
                 let signature = sign_seismic_tx(&tx, &key);
-                let signed: SeismicTransactionSigned = tx.into_signed(signature).into();
+                let signed: SeismicTransactionSigned =
+                    SignableTransaction::<SeismicSignature>::into_signed(tx, signature)
+                        .try_into()
+                        .unwrap();
                 let original = signed.clone().try_into_recovered().unwrap();
                 assert_eq!(original.signer(), sender);
                 let pool_tx: SeismicPooledTransaction =
@@ -297,7 +301,7 @@ mod tests {
     #[test]
     fn pooled_wire_rejects_signed_reads_for_every_payment_selector() {
         let key = get_signing_private_key();
-        let sender = Address::from_private_key(&key);
+        let sender = get_signing_address();
         for gas_payment in
             [GasPayment::Auto, GasPayment::Native, GasPayment::Token(Address::with_last_byte(0x43))]
         {
@@ -305,7 +309,10 @@ mod tests {
             tx.gas_payment = gas_payment;
             tx.seismic_elements.signed_read = true;
             let signature = sign_seismic_tx(&tx, &key);
-            let signed: SeismicTransactionSigned = tx.into_signed(signature).into();
+            let signed: SeismicTransactionSigned =
+                SignableTransaction::<SeismicSignature>::into_signed(tx, signature)
+                    .try_into()
+                    .unwrap();
             let wire = signed.encoded_2718();
             assert!(SeismicTxEnvelope::<alloy_consensus::TxEip4844>::decode_2718(
                 &mut wire.as_slice()

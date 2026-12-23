@@ -7,11 +7,11 @@ mod common;
 
 use alloy_eips::eip2718::Encodable2718;
 use alloy_primitives::{Address, Bytes, B256, U256};
-use alloy_signer_local::PrivateKeySigner;
 use alloy_sol_types::SolCall;
 use common::gas_tokens::{transferCall, TokenFixture, TokenKind, TokenTestContext};
 use reth_provider::StateProviderFactory;
 use seismic_alloy_consensus::GasPayment;
+use seismic_alloy_network::wallet::PqSigner;
 use seismic_revm::gas_token_registry::{token_metadata_slot, GAS_TOKEN_REGISTRY, TOKEN_COUNT_SLOT};
 
 fn registry_word(context: &TokenTestContext, slot: U256) -> eyre::Result<U256> {
@@ -50,7 +50,7 @@ impl Holdings {
 #[tokio::test(flavor = "multi_thread")]
 async fn registry_order_fallback_and_activation_on_a_real_node() -> eyre::Result<()> {
     let mut context = TokenTestContext::new(false).await?;
-    let signer = PrivateKeySigner::random();
+    let signer = PqSigner::from_seed(&B256::random().0);
     let holder = signer.address();
     let susdc = context.bootstrap(TokenKind::Susdc, holder, false).await?;
     let hyp = context.bootstrap(TokenKind::HypErc20, holder, false).await?;

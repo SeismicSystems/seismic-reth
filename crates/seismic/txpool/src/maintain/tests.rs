@@ -533,8 +533,11 @@ fn pooled_legacy(sender: Address, nonce: u64) -> SeismicPooledTransaction {
         to: TxKind::Call(sender),
         ..Default::default()
     };
-    let signed: SeismicTransactionSigned =
-        tx.into_signed(Signature::new(U256::from(1), U256::from(1), false)).into();
+    let signed: SeismicTransactionSigned = SignableTransaction::<Signature>::into_signed(
+        tx,
+        Signature::new(U256::from(1), U256::from(1), false),
+    )
+    .into();
     let recovered = Recovered::new_unchecked(signed, sender);
     let len = recovered.encode_2718_len();
     SeismicPooledTransaction::new(recovered, len)

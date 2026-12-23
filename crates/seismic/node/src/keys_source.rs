@@ -209,10 +209,9 @@ mod tests {
     /// custodian serves the well-known key material.
     #[test]
     fn custodian_bytes_decode_to_purpose_keys() {
-        use seismic_crypto::{well_known_rng_ikm, well_known_tx_io_keypair};
+        use seismic_crypto::well_known_rng_ikm;
 
-        let tx_io =
-            TxIoSecretKeyBytes { sk: well_known_tx_io_keypair().secret_key().secret_bytes() };
+        let tx_io = TxIoSecretKeyBytes { sk: seismic_crypto::pq::WELL_KNOWN_TX_IO_SEED };
         let rng = RngIkmBytes { ikm: *well_known_rng_ikm().as_bytes() };
 
         let keys = purpose_keys_from_custodian_bytes(&tx_io, &rng).expect("decode purpose keys");

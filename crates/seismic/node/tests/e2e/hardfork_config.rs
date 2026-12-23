@@ -7,11 +7,9 @@
 //! that the Seismic chain spec with Mercury hardfork active at genesis is correctly reflected
 //! in the `eth_config` RPC response.
 
-use crate::common::e2e::test_chain_spec;
+use crate::common::e2e::{test_chain_spec, transfer_tx_bytes, Wallet};
 use alloy_eips::eip7910::EthConfig;
-use alloy_primitives::Address;
-use alloy_provider::{network::EthereumWallet, Provider, ProviderBuilder};
-use alloy_rpc_types_eth::TransactionRequest;
+use alloy_provider::{Provider, ProviderBuilder};
 use alloy_seismic_evm::PurposeKeys;
 use reth_chainspec::{EthChainSpec, Hardforks, Head};
 use reth_e2e_test_utils::setup;
@@ -46,7 +44,7 @@ async fn test_mercury_hardfork_config() -> eyre::Result<()> {
 
     let chain_spec = test_chain_spec();
 
-    let (mut nodes, _tasks, wallet) = setup::<SeismicNode>(
+    let (mut nodes, _tasks, _wallet) = setup::<SeismicNode>(
         1,
         chain_spec.clone(),
         false,
@@ -54,12 +52,11 @@ async fn test_mercury_hardfork_config() -> eyre::Result<()> {
     )
     .await?;
     let mut node = nodes.pop().unwrap();
-    let provider = ProviderBuilder::new()
-        .wallet(EthereumWallet::new(wallet.wallet_gen().swap_remove(0)))
-        .connect_http(node.rpc_url());
+    let provider = ProviderBuilder::new().connect_http(node.rpc_url());
 
     // Send a transaction and advance a block so the node has chain state beyond genesis
-    let _ = provider.send_transaction(TransactionRequest::default().to(Address::ZERO)).await?;
+    let transfer = transfer_tx_bytes(chain_spec.chain().id(), Wallet::default().inner).await;
+    node.rpc.inject_tx(transfer).await?;
     node.advance_block().await?;
 
     // Get the latest block timestamp for fork_id verification

@@ -1,7 +1,7 @@
 //! Sub-second block timestamps: the `extraData` prefix, Engine API round trip, consensus ordering
 //! and the public RPC shape (stock headers, stock hashes).
 
-use crate::common::e2e::{ensure_mock_purpose_keys, test_chain_spec};
+use crate::common::e2e::{ensure_mock_purpose_keys, test_chain_spec, Wallet};
 use alloy_consensus::{BlockHeader, Header};
 use alloy_primitives::{address, bytes, Address, Bytes, TxKind, B256, U256};
 use alloy_rpc_types_engine::{
@@ -10,7 +10,6 @@ use alloy_rpc_types_engine::{
 };
 use alloy_rpc_types_eth::{TransactionInput, TransactionRequest};
 use jsonrpsee::{core::client::ClientT, http_client::HttpClientBuilder, rpc_params};
-use reth_e2e_test_utils::transaction::TransactionTestContext;
 use reth_engine_primitives::PayloadValidator;
 use reth_payload_primitives::PayloadTypes;
 use reth_seismic_engine_primitives::{
@@ -23,6 +22,8 @@ use reth_seismic_node::{
     node::SeismicNode,
 };
 use reth_seismic_primitives::SeismicBlockHeader;
+use reth_seismic_test_utils::sign_tx;
+use seismic_revm::handler::TX_SIGNATURE_GAS;
 use serde_json::Value;
 
 /// Every test block lands in this second; the harness's increasing attribute timestamp becomes
@@ -70,6 +71,7 @@ async fn sub_second_blocks_round_trip_through_engine_consensus_and_rpc() -> eyre
         },
     )
     .await?;
+    let wallet = Wallet::default().with_chain_id(wallet.chain_id);
     let mut node = nodes.pop().unwrap();
     let client = HttpClientBuilder::default().build(node.rpc_url())?;
 
@@ -80,7 +82,7 @@ async fn sub_second_blocks_round_trip_through_engine_consensus_and_rpc() -> eyre
             nonce: Some(nonce),
             value: Some(U256::from(1)),
             to: Some(if nonce == 0 { TxKind::Create } else { Address::random().into() }),
-            gas: Some(if nonce == 0 { 100_000 } else { 21_000 }),
+            gas: Some(TX_SIGNATURE_GAS + if nonce == 0 { 100_000 } else { 21_000 }),
             // Deploy a public contract returning TIMESTAMP and TIMESTAMPMS in the first block.
             input: TransactionInput::new(if nonce == 0 {
                 bytes!("600d600c600039600d6000f3426000524b60205260406000f3")
@@ -92,7 +94,7 @@ async fn sub_second_blocks_round_trip_through_engine_consensus_and_rpc() -> eyre
             chain_id: Some(wallet.chain_id),
             ..Default::default()
         };
-        let signed = TransactionTestContext::sign_tx(wallet.inner.clone(), tx).await;
+        let signed = sign_tx(wallet.inner.clone(), tx.into()).await;
         let hash = node
             .rpc
             .inject_tx(alloy_eips::eip2718::Encodable2718::encoded_2718(&signed).into())
@@ -313,7 +315,7 @@ async fn sub_second_blocks_round_trip_through_engine_consensus_and_rpc() -> eyre
             rpc_params![
                 serde_json::json!({
                     "to": timestamp_contract,
-                    "gas": "0x186a0",
+                    "gas": format!("{:#x}", 100_000 + TX_SIGNATURE_GAS),
                 }),
                 "latest"
             ],
@@ -336,7 +338,7 @@ async fn sub_second_blocks_round_trip_through_engine_consensus_and_rpc() -> eyre
                     serde_json::json!({
                         "to": beacon_contract,
                         "input": Bytes::copy_from_slice(&U256::from(millis).to_be_bytes::<32>()),
-                        "gas": "0x186a0",
+                        "gas": format!("{:#x}", 100_000 + TX_SIGNATURE_GAS),
                     }),
                     "latest"
                 ],

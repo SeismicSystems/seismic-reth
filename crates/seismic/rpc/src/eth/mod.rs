@@ -13,6 +13,8 @@ pub(crate) mod payment;
 mod pending_block;
 #[cfg(test)]
 mod request_tests;
+#[cfg(test)]
+mod wire_gas_tests;
 
 use crate::{
     eth::transaction::{SeismicRpcTxConverter, SeismicSimTxConverter},

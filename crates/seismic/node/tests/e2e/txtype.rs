@@ -320,7 +320,7 @@ async fn test_txtype_unsigned_type74_cannot_spoof() {
 async fn deploy_probe(
     client: &jsonrpsee::http_client::HttpClient,
     node: &mut SeismicTestNode,
-    signer: &alloy_signer_local::PrivateKeySigner,
+    signer: &seismic_alloy_network::wallet::PqSigner,
     from: alloy_primitives::Address,
     chain_id: u64,
 ) -> alloy_primitives::Address {

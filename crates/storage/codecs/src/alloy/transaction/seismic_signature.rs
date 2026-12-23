@@ -102,3 +102,6 @@ impl Compact for SeismicSignature {
         read_seismic_signature(buf, len)
     }
 }
+
+#[cfg(test)]
+mod tests;
