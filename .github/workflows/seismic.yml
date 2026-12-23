@@ -138,6 +138,16 @@ jobs:
         env:
           RUSTFLAGS: -D warnings
 
+  release-channel:
+    runs-on: depot-ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test release channel selection
+        run: |
+          python3 -m pip install --target "$RUNNER_TEMP/release-check" PyYAML==6.0.3
+          PYTHONPATH="$RUNNER_TEMP/release-check" python3 .github/scripts/test_release_channel.py
+
   lint-toml:
     runs-on: depot-ubuntu-24.04
     timeout-minutes: 5
