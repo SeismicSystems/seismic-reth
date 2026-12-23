@@ -1246,6 +1246,12 @@ pub trait EthPoolTransaction: PoolTransaction {
         blob: &BlobTransactionSidecarVariant,
         settings: &KzgSettings,
     ) -> Result<(), BlobTransactionValidationError>;
+
+    /// Additional intrinsic gas required by this specific transaction on top of Ethereum's
+    /// intrinsic gas and calldata floor (for example, per-scheme signature verification gas).
+    fn additional_intrinsic_gas(&self) -> u64 {
+        0
+    }
 }
 
 /// The default [`PoolTransaction`] for the [Pool](crate::Pool) for Ethereum.

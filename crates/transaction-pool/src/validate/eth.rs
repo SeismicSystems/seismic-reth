@@ -1219,7 +1219,9 @@ pub fn ensure_intrinsic_gas<T: EthPoolTransaction>(
     ensure_intrinsic_gas_with_access_list(transaction, fork_tracker, true)
 }
 
-/// Checks intrinsic gas with optional EIP-2930 access-list charges.
+/// Checks intrinsic gas with optional EIP-2930 access-list charges. The transaction's
+/// [`EthPoolTransaction::additional_intrinsic_gas`] is added on top of both the intrinsic gas and
+/// the calldata floor.
 fn ensure_intrinsic_gas_with_access_list<T: EthPoolTransaction>(
     transaction: &T,
     fork_tracker: &ForkTracker,
@@ -1244,7 +1246,7 @@ fn ensure_intrinsic_gas_with_access_list<T: EthPoolTransaction>(
     } else {
         (0, 0)
     };
-    let gas = revm_interpreter::gas::calculate_initial_tx_gas(
+    let mut gas = revm_interpreter::gas::calculate_initial_tx_gas(
         spec_id,
         transaction.input(),
         transaction.is_create(),
@@ -1252,6 +1254,9 @@ fn ensure_intrinsic_gas_with_access_list<T: EthPoolTransaction>(
         access_list_storages as u64,
         transaction.authorization_list().map(|l| l.len()).unwrap_or_default() as u64,
     );
+    let additional_gas = transaction.additional_intrinsic_gas();
+    gas.initial_gas = gas.initial_gas.saturating_add(additional_gas);
+    gas.floor_gas = gas.floor_gas.saturating_add(additional_gas);
 
     let gas_limit = transaction.gas_limit();
     let minimum_gas_limit = gas.initial_gas.max(gas.floor_gas);

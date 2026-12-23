@@ -84,6 +84,13 @@ pub trait Compact: Sized {
     /// It will panic, if `len` is smaller than `buf.len()`.
     fn from_compact(buf: &[u8], len: usize) -> (Self, &[u8]);
 
+    /// Decode a stored record at a fallible boundary. Legacy compact decoders can unwind on
+    /// corruption. Callers reading DB or file bytes should use this entry point.
+    #[cfg(feature = "std")]
+    fn try_from_compact(buf: &[u8], len: usize) -> Option<(Self, &[u8])> {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| Self::from_compact(buf, len))).ok()
+    }
+
     /// "Optional": If there's no good reason to use it, don't.
     #[inline]
     fn specialized_to_compact<B>(&self, buf: &mut B) -> usize
