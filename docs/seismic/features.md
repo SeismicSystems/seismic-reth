@@ -20,9 +20,9 @@ This documentation highlights the differences and new features introduced, with 
   - [3.1 Transaction Flow Overview](#31-transaction-flow-overview)
     - [_eth\_sendRawTransaction_ Flow](#eth_sendrawtransaction-flow)
     - [_eth\_call_ Flow](#eth_call-flow)
-  - [3.2 Cryptography Client and Arguments](#32-cryptography-client-and-arguments)
+  - [3.2 Transaction keys](#32-transaction-keys)
   - [3.3 `TxSeismic` Transaction Type](#33-txseismic-transaction-type)
-  - [3.4 `ConfigureEvmEnv` and `EthEvmConfig` Changes](#34-configureevmenv-and-ethevmconfig-changes)
+  - [3.4 Execution and gas accounting](#34-execution-and-gas-accounting)
   - [3.5 RPC Method Changes](#35-rpc-method-changes)
 - [4. Support for `seismic-revm`'s `Mercury` Specification](#4-support-for-seismic-revms-mercury-specification)
   - [4.1 Seismic Chain Spec](#41-seismic-chain-spec)
@@ -80,62 +80,29 @@ Previously, storage values were of type `U256`. With the encryption enhancements
 
 ### 3. Shielded Transactions
 
-The inputs of a shielded transaction are encrypted and can only be decrypted with a secret key from a secure enclave. Encryption and decryption logic happens outside of Seismic Reth and inside the [cryptography server](https://github.com/SeismicSystems/teeservice). We added modifications to support the communications with the cryptography server and shielded transaction processing.
+Both ECDSA and ML-DSA-65 accounts can submit shielded transactions. The transaction signature covers the encrypted input and the metadata needed to decrypt it.
 
 #### 3.1 Transaction Flow Overview
 
+The client obtains the current 1,184-byte ML-KEM-768 public key from `seismic_getTeePublicKey`. Encapsulation yields a shared secret and a 1,088-byte ciphertext. The client includes that ciphertext in `encapsulated_key` and uses a request key derived from the shared secret to encrypt calldata with AES-256-GCM.
+
 ##### _eth_sendRawTransaction_ Flow
 
-1. **Client-side Encryption**:
-
-    - Client generates an ephemeral key pair
-    - Uses ephemeral private key + network's public key to generate shared secret via ECDH
-    - Encrypts transaction calldata using shared secret
-    - Includes ephemeral public key in transaction as `encryption_pubkey`
-    - Can submit transaction in two ways:
-        - Raw transaction bytes (message_version = 0)
-        - EIP-712 typed data (message_version = 2)
-
-2. **Network Processing**:
-    - Seismic Reth receives encrypted transaction
-    - Uses network private key + transaction's `encryption_pubkey` to regenerate shared secret
-    - Decrypts calldata before EVM execution
-    - Processes transaction normally after decryption
+The client submits a signed write with `signed_read = false`. Reth accepts encoded transaction bytes or a signed EIP-712 object. The transaction stays encrypted in the pool and on the wire. The block executor uses the transaction key for the block’s epoch to decrypt the input before execution.
 
 ##### _eth_call_ Flow
 
-1. **Client-side Encryption**:
+For a signed read the client sets `signed_read = true` before signing. Reth verifies the request and checks freshness before decryption. The client keeps the shared secret to decrypt the response with a separate response key. Signed estimates follow the same request path.
 
-    - Client generates an ephemeral key pair
-    - Uses ephemeral private key + network's public key to generate shared secret via ECDH
-    - Encrypts transaction calldata using shared secret
-    - Includes ephemeral public key in transaction as `encryption_pubkey`
-    - Can submit transaction in two ways:
-        - Raw transaction bytes (message_version = 0)
-        - EIP-712 typed data (message_version = 2)
+#### 3.2 Transaction keys
 
-2. **Network Processing**:
-
-    - Seismic Reth receives encrypted transaction
-    - Uses network private key + transaction's `encryption_pubkey` to regenerate shared secret
-    - Decrypts calldata before EVM execution
-    - Simulates transaction normally after decryption
-    - Encrypts simulation output using the shared secret
-
-3. **Client-side Decryption**:
-    - Uses ephemeral private key + network's public key to generate shared secret via ECDH
-    - Decrypts simulation output using shared secret
-
-#### 3.2 Cryptography Client and Arguments
-
--   **Functionality**: Decryption occurs when the EVM initializes with the corresponding transaction, ensuring that the input data remains confidential until execution. Encryption and decryption logic lives in an external cryptography server so that sensitive information can be separated from Seismic Reth.
--   **Addition**: Implemented a client for the cryptography server and arguments to interact with a server for decryption and encryption tasks.
+Reth obtains the transaction key material from the local custodian, which derives it under the `tx-io-kem-v1` purpose. Development nodes can select public test keys with `--seismic.purpose-keys-source built-in`. [Key sources](../../crates/seismic/node/src/keys_source.rs)
 
 #### 3.3 `TxSeismic` Transaction Type
 
 -   **Definition**: Introduced `TxSeismic`, which defines fields for seismic transactions. In this transaction type, only the `input` field is encrypted.
 
-The `TxSeismic` transaction type contains the following fields:
+Fields relevant to the encrypted input and transaction envelope include the following.
 
 -   `chain_id`: Chain identifier for replay attack protection (EIP-155)
 -   `nonce`: Number of transactions sent by the sender (Tn)
@@ -143,13 +110,16 @@ The `TxSeismic` transaction type contains the following fields:
 -   `gas_limit`: Maximum amount of gas allowed for transaction execution (Tg). Must be paid upfront and cannot be increased
 -   `to`: 160-bit recipient address for message calls, or empty (∅) for contract creation (Tt)
 -   `value`: Amount of Wei to transfer to recipient or endow to new contract (Tv)
--   `encryption_pubkey`: 33-byte public key used to encrypt transaction output
+-   `encapsulated_key`: 1088-byte ML-KEM-768 ciphertext encapsulated to the network's key. Both sides derive the calldata encryption keys from the shared secret it carries
+-   `encryption_nonce`: 12-byte AES-GCM nonce
+-   `signed_read`: Selects a read-only request or a write
+-   `recent_block_hash` and `expires_at_block`: Bind the transaction to a recent block and an expiry height
 -   `message_version`: Version number of the message format to support EIP-712 `TypedData`
 -   `input`: Variable length byte array containing encrypted input
 
-#### 3.4 `ConfigureEvmEnv` and `EthEvmConfig` Changes
+#### 3.4 Execution and gas accounting
 
-Extended `ConfigureEvmEnv` trait and `EthEvmConfig` implementation to integrate encryption/decryption capabilities. The `fill_tx_env` method was modified to handle `TxSeismic` transactions by performing input decryption prior to EVM execution, enabling shielded transaction processing.
+The pool, block executor and signed simulations meter the original ciphertext for intrinsic gas, the calldata floor and the initcode limit. The EVM runs the decrypted input. The signature adds 84,176 gas for ML-DSA-65 and zero for ECDSA. [Signed request gas tests](../../crates/seismic/node/tests/e2e/signed_request_gas.rs)
 
 #### 3.5 RPC Method Changes
 
@@ -183,7 +153,7 @@ We have modified several RPC endpoints to support shielded features:
     -   **`eth_getBalance` / `eth_getAccountInfo`**:
         -   `eth_getBalance` returns a fixed compatibility placeholder unless its third boolean parameter, `native`, is `true`.
         -   `eth_getAccountInfo` always returns actual public native balance, nonce, and code; it has no third parameter.
-        -   Neither endpoint reads USDC balances. See the [balance RPC breaking-change notes](CHANGELOG.md) for strict parameter rules, block-resolution semantics, and migration details.
+        -   Neither endpoint reads USDC balances. See the [balance handlers](../../crates/seismic/rpc/src/eth/ext.rs) for parameter checks and block resolution.
     -   **`eth_storageAt`**:
         -   Returns `0` for private storage slots.
         -   **Modification Location**: [Code Reference](https://github.com/SeismicSystems/seismic-reth/pull/4/commits/f26de3b8ff74a4b23de0df548c8b629c2479d907)
@@ -197,8 +167,11 @@ We have modified several RPC endpoints to support shielded features:
             -   `TypedData`: EIP-712 signed typed message with signature
             -   `Bytes`: Raw signed seismic transaction bytes
     -   **`eth_estimateGas`**:
-        -   Accepts three types of shielded transaction format:
-            -   `TransactionRequest`: Standard transaction call request with additional fields. Since this format of request is unsigned, `msg.sender` is overridden to `None`
+        -   Accepts the same three request formats as `eth_call`.
+        -   A signed request is metered on the ciphertext it signs (intrinsic gas, the EIP-7623 floor and the EIP-3860 initcode limit), as the pool and block execution meter the transaction. The same holds for signed `eth_call`, `eth_callMany` and `eth_simulateV1`. See [Gas estimates for shielded requests](pqc-audit.md#gas-estimates-for-shielded-requests).
+    -   **Endpoints that return transaction objects**:
+        -   ML-DSA-65 transactions are returned in the Ethereum-compatible redacted form (`r/s/v/yParity = "0x0"`, exact `hash` and `from`) on every endpoint, subscription and filter.
+        -   `eth_getBlockByHash`, `eth_getBlockByNumber`, `eth_getTransactionByHash`, `eth_getTransactionByBlockHashAndIndex` and `eth_getTransactionByBlockNumberAndIndex` take an optional trailing `includePqSignatures`; `true` adds `signatureScheme`, `pqPublicKey` and `pqSignature`. See [`includePqSignatures`](pqc-audit.md#includepqsignatures).
 
 -   **SeismicAPI RPC Endpoints**
 
@@ -283,5 +256,4 @@ There are several areas that require attention and potential future development:
 
 2. **RPC Method Enhancements**:
     - **Encrypted Events and Data**: Future improvements may include supporting encrypted events, enabling the emission of shielded data without compromising confidentiality.
-    - **_eth_simulate_v1_**: support endpoint for shielded transactions
     - **_debug\_\*_ _trace\_\*_**: support endpoints for shielded data with redaction
