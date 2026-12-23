@@ -9,7 +9,10 @@ use crate::{
 };
 use alloy_consensus::BlockHeader;
 use alloy_eips::eip2930::AccessListResult;
-use alloy_evm::overrides::{apply_block_overrides, apply_state_overrides, OverrideBlockHashes};
+use alloy_evm::{
+    block::BlockExecutor,
+    overrides::{apply_block_overrides, apply_state_overrides, OverrideBlockHashes},
+};
 use alloy_network::TransactionBuilder;
 use alloy_primitives::{Bytes, B256, U256};
 use alloy_rpc_types_eth::{
@@ -350,19 +353,16 @@ pub trait EthCall: EstimateCall + Call + LoadPendingBlock + LoadBlock + FullEthA
             self.spawn_with_state_at_block(at.into(), move |state| {
                 let evm_config = this.evm_config().snapshot_for_simulation();
                 let mut all_results = Vec::with_capacity(bundles.len());
-                let mut db = CacheDB::new(StateProviderDatabase::new(state));
+                let mut db =
+                    State::builder().with_database(StateProviderDatabase::new(state)).build();
 
                 if replay_block_txs {
-                    // only need to replay the transactions in the block if not all transactions are
-                    // to be replayed
-                    let block_transactions = block.transactions_recovered().take(num_txs);
-                    for tx in block_transactions {
-                        let tx_env = evm_config.tx_env(tx);
-                        let res = evm_config
-                            .evm_with_env(&mut db, evm_env.clone())
-                            .transact(tx_env)
-                            .map_err(Self::Error::from_evm_err)?;
-                        db.commit(res.state);
+                    // Use the same pre-block transitions and transaction execution as block import.
+                    // On Seismic the executor selects the block's key and decrypts signed calldata.
+                    let mut executor = evm_config.executor_for_block(&mut db, block.sealed_block());
+                    executor.apply_pre_execution_changes().map_err(Self::Error::from_eth_err)?;
+                    for tx in block.transactions_recovered().take(num_txs) {
+                        executor.execute_transaction(tx).map_err(Self::Error::from_eth_err)?;
                     }
                 }
 

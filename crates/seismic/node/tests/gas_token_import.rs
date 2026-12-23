@@ -12,15 +12,15 @@ mod common;
 
 use crate::common::e2e::SeismicTestNode;
 use alloy_consensus::{proofs::calculate_transaction_root, BlockHeader};
-use alloy_primitives::{Address, Bytes, U256};
+use alloy_primitives::{Address, Bytes, B256, U256};
 use alloy_rpc_types_engine::PayloadStatusEnum;
-use alloy_signer_local::PrivateKeySigner;
 use alloy_sol_types::SolCall;
 use common::gas_tokens::{transferCall, TokenFixture, TokenKind, TokenTestContext};
 use reth_primitives_traits::SealedBlock;
 use reth_provider::{BlockHashReader, BlockNumReader, StateProviderFactory};
 use reth_seismic_primitives::{SeismicBlock, SeismicTransactionSigned};
 use seismic_alloy_consensus::GasPayment;
+use seismic_alloy_network::wallet::PqSigner;
 
 fn head(node: &SeismicTestNode) -> eyre::Result<(u64, alloy_primitives::B256)> {
     // The canonical in-memory head, not the lagging persisted height.
@@ -49,7 +49,7 @@ fn assert_token_state_agrees(
 /// importer through `engine_newPayload`; the harness requires `VALID` for each of them.
 async fn assert_imported_token_fees_match_builder(kind: TokenKind) -> eyre::Result<()> {
     let mut context = TokenTestContext::new_with_importer(false, true).await?;
-    let signer = PrivateKeySigner::random();
+    let signer = PqSigner::from_seed(&B256::random().0);
     let holder = signer.address();
     let fixture = context.bootstrap(kind, holder, false).await?;
     assert_token_state_agrees(&context, &fixture, &[holder])?;
@@ -110,7 +110,7 @@ fn block_with(template: &SeismicBlock, tx: SeismicTransactionSigned) -> SealedBl
 async fn imported_block_with_invalid_token_payment_is_invalid_not_fatal() -> eyre::Result<()> {
     let kind = TokenKind::Susdc;
     let mut context = TokenTestContext::new_with_importer(false, true).await?;
-    let signer = PrivateKeySigner::random();
+    let signer = PqSigner::from_seed(&B256::random().0);
     let holder = signer.address();
     let fixture = context.bootstrap(kind, holder, false).await?;
     let funded = context.token_balance(&fixture, holder)?;
@@ -122,7 +122,7 @@ async fn imported_block_with_invalid_token_payment_is_invalid_not_fatal() -> eyr
     let before = head(importer)?;
     assert_eq!(template.header.parent_hash(), before.1);
 
-    let pauper = PrivateKeySigner::random();
+    let pauper = PqSigner::from_seed(&B256::random().0);
     let cases = [
         (
             "unaffordable registered token",

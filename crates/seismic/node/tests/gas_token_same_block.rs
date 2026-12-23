@@ -12,7 +12,6 @@ mod common;
 use crate::common::rpc::get_nonce;
 use alloy_eips::eip2718::Encodable2718;
 use alloy_primitives::{Address, Bytes, TxKind, B256, U256};
-use alloy_signer_local::PrivateKeySigner;
 use alloy_sol_types::SolCall;
 use common::gas_tokens::{deactivateTokenCall, TokenKind, TokenTestContext, GAS_PRICE};
 use reth_primitives_traits::{SealedBlock, SignedTransaction};
@@ -20,6 +19,7 @@ use reth_provider::StateProviderFactory;
 use reth_seismic_primitives::SeismicBlock;
 use reth_transaction_pool::TransactionPool;
 use seismic_alloy_consensus::GasPayment;
+use seismic_alloy_network::wallet::PqSigner;
 use seismic_revm::gas_token_registry::GAS_TOKEN_REGISTRY;
 use std::time::Duration;
 
@@ -50,7 +50,7 @@ async fn wait_for_pool_state(
 async fn same_block_deactivation_skips_then_demotes_and_reactivation_promotes() -> eyre::Result<()>
 {
     let mut context = TokenTestContext::new(false).await?;
-    let signer = PrivateKeySigner::random();
+    let signer = PqSigner::from_seed(&B256::random().0);
     let holder = signer.address();
     let susdc = context.bootstrap(TokenKind::Susdc, holder, false).await?;
     let funded = context.token_balance(&susdc, holder)?;

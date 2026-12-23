@@ -14,19 +14,21 @@
 
 use crate::common::e2e::{ensure_mock_purpose_keys, setup};
 use alloy_consensus::proofs::calculate_transaction_root;
-use alloy_primitives::{aliases::U96, Address, Bytes, Signature, TxKind, B256, U256};
+use alloy_primitives::{aliases::U96, Address, Bytes, TxKind, B256, U256};
 use eyre::Result;
 use reth_payload_primitives::PayloadTypes;
 use reth_primitives_traits::SealedBlock;
 use reth_seismic_node::engine::SeismicEngineTypes;
 use reth_seismic_primitives::{SeismicBlock, SeismicTransactionSigned};
-use secp256k1::PublicKey;
-use seismic_alloy_consensus::{SeismicTypedTransaction, TxSeismic, TxSeismicElements};
-use std::{str::FromStr, time::Duration};
+use reth_seismic_test_utils::get_signing_private_key;
+use seismic_alloy_consensus::{
+    SeismicSignature, SeismicTypedTransaction, TxSeismic, TxSeismicElements,
+};
+use std::time::Duration;
 
-/// A `signed_read = true` seismic transaction. The signature is arbitrary: the consensus
-/// decoder gates on `signed_read` before any signature recovery, so a dummy signature
-/// exercises exactly the path we care about.
+/// A `signed_read = true` seismic transaction. The signature is of the right length but does
+/// not verify: the consensus decoder gates on `signed_read` before any signature verification,
+/// so a dummy signature exercises exactly the path we care about.
 fn signed_read_tx(chain_id: u64) -> SeismicTransactionSigned {
     let tx = TxSeismic {
         chain_id,
@@ -38,10 +40,7 @@ fn signed_read_tx(chain_id: u64) -> SeismicTransactionSigned {
         value: U256::ZERO,
         input: Bytes::new(),
         seismic_elements: TxSeismicElements {
-            encryption_pubkey: PublicKey::from_str(
-                "028e76821eb4d77fd30223ca971c49738eb5b5b71eabe93f96b348fdce788ae5a0",
-            )
-            .unwrap(),
+            encapsulated_key: TxSeismicElements::default().encapsulated_key,
             encryption_nonce: U96::ZERO,
             message_version: 2,
             recent_block_hash: B256::ZERO,
@@ -50,7 +49,7 @@ fn signed_read_tx(chain_id: u64) -> SeismicTransactionSigned {
         },
         authorization_list: vec![],
     };
-    let signature = Signature::new(U256::from(1u64), U256::from(1u64), false);
+    let signature = SeismicSignature::ml_dsa65_sign(&get_signing_private_key(), &B256::ZERO);
     SeismicTransactionSigned::new_unhashed(SeismicTypedTransaction::Seismic(tx), signature)
 }
 

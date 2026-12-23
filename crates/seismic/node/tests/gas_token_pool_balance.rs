@@ -12,13 +12,13 @@ mod common;
 use crate::common::rpc::get_nonce;
 use alloy_eips::eip2718::Encodable2718;
 use alloy_primitives::{Address, Bytes, B256, U256};
-use alloy_signer_local::PrivateKeySigner;
 use common::gas_tokens::{TokenKind, TokenTestContext, GAS_PRICE};
 use reth_primitives_traits::{SealedBlock, SignedTransaction};
 use reth_provider::StateProviderFactory;
 use reth_seismic_primitives::SeismicBlock;
 use reth_transaction_pool::TransactionPool;
 use seismic_alloy_consensus::GasPayment;
+use seismic_alloy_network::wallet::PqSigner;
 
 fn mined_hashes(block: &SealedBlock<SeismicBlock>) -> Vec<B256> {
     block.body().transactions().map(|tx| *tx.tx_hash()).collect()
@@ -28,7 +28,7 @@ fn mined_hashes(block: &SealedBlock<SeismicBlock>) -> Vec<B256> {
 async fn token_balance_changes_demote_and_promote_a_pending_nonce_sequence() -> eyre::Result<()> {
     let kind = TokenKind::Susdc;
     let mut context = TokenTestContext::new(false).await?;
-    let signer = PrivateKeySigner::random();
+    let signer = PqSigner::from_seed(&B256::random().0);
     let holder = signer.address();
     let susdc = context.bootstrap(kind, holder, false).await?;
     // Maximum cost of one fixture transaction, in SUSDC base units (ceil of 6e6 * 20 gwei).

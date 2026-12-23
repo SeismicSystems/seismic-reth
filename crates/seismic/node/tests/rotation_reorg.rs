@@ -7,12 +7,14 @@
 
 mod common;
 
-use crate::common::e2e::{ensure_mock_purpose_keys, seismic_payload_attributes, test_chain_spec};
+use crate::common::e2e::{
+    ensure_mock_purpose_keys, seismic_payload_attributes, test_chain_spec, Wallet,
+};
 use alloy_eips::eip2718::Encodable2718;
 use alloy_primitives::{Bytes, TxKind, B256};
 use alloy_sol_types::{sol, SolCall};
 use reth_chainspec::make_genesis_header;
-use reth_e2e_test_utils::{setup_engine, wallet::Wallet};
+use reth_e2e_test_utils::setup_engine;
 use reth_node_core::args::{PurposeKeysArgs, PurposeKeysSource};
 use reth_primitives_traits::SealedHeader;
 use reth_provider::CanonStateSubscriptions;
@@ -21,7 +23,7 @@ use reth_seismic_keys::{
     PurposeKeyring,
 };
 use reth_seismic_node::{node::SeismicNode, rotation::watch_key_rotations};
-use reth_seismic_test_utils::{get_unsigned_legacy_tx_request, sign_tx};
+use reth_seismic_test_utils::{get_unsigned_eip2930_tx_request, sign_tx};
 use std::{sync::Arc, time::Duration};
 
 sol! {
@@ -68,6 +70,7 @@ async fn engine_reorg() -> eyre::Result<()> {
         seismic_payload_attributes,
     ))
     .await??;
+    let wallet = Wallet::default().with_chain_id(wallet.chain_id);
     let mut node = nodes.pop().unwrap();
     let keyring = node.inner.evm_config.executor_factory.keyring.clone();
     let args = PurposeKeysArgs { source: PurposeKeysSource::BuiltIn, ..Default::default() };
@@ -85,7 +88,7 @@ async fn engine_reorg() -> eyre::Result<()> {
     // Build the empty competing child before the node has seen any announcement.
     // Both children are built on genesis; neither is finalized.
     let replacement = node.new_payload().await?;
-    let request = get_unsigned_legacy_tx_request(
+    let request = get_unsigned_eip2930_tx_request(
         &wallet.inner,
         0,
         TxKind::Call(KEY_ROTATION_REGISTRY),

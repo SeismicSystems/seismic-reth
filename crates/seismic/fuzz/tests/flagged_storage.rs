@@ -41,8 +41,10 @@ fn call_tx(caller: Address, contract_addr: Address, gas_limit: u32) -> SeismicTr
         },
         tx_hash: Default::default(),
         decryption_failed: false,
+        wire_input: None,
         signed_read: false,
         gas_payment: seismic_revm::GasPayment::Auto,
+        signature_gas: 0,
     }
 }
 

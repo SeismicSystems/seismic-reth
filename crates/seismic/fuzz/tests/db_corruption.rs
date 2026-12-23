@@ -8,8 +8,9 @@
 //! catches it and converts to `DatabaseError::Decode`. This prevents the node from
 //! crashing on corrupt DB entries (see: github.com/paradigmxyz/reth/issues/16052).
 
-use alloy_consensus::TxLegacy;
+use alloy_consensus::TxEip2930;
 use alloy_primitives::{Signature, TxKind, U256};
+use reth_codecs::Compact;
 use reth_db::{tables, test_utils::create_test_rw_db};
 use reth_db_api::{
     cursor::DbCursorRW,
@@ -19,18 +20,17 @@ use reth_db_api::{
     Database, DatabaseError,
 };
 use reth_seismic_primitives::SeismicTransactionSigned;
-use seismic_alloy_consensus::SeismicTypedTransaction;
+use seismic_alloy_consensus::{PqSignature, SeismicSignature, SeismicTypedTransaction};
 
 /// The zstd flag in the first byte of a compact-encoded transaction.
 const ZSTD_FLAG: u8 = 0b0000_1000;
-/// Length of the signature (r + s) in a compact-encoded transaction.
-const SIGNATURE_LEN: usize = 64;
 
 type TxTable = tables::Transactions<SeismicTransactionSigned>;
 
-fn valid_test_tx() -> SeismicTransactionSigned {
-    let inner = TxLegacy {
-        chain_id: Some(1),
+fn valid_test_tx(signature: SeismicSignature) -> SeismicTransactionSigned {
+    let inner = TxEip2930 {
+        access_list: Default::default(),
+        chain_id: 1,
         nonce: 0,
         gas_price: 21_000_000_000,
         gas_limit: 21_000,
@@ -38,21 +38,18 @@ fn valid_test_tx() -> SeismicTransactionSigned {
         value: U256::from(1_000_000),
         input: Default::default(),
     };
-    SeismicTransactionSigned::new_unhashed(
-        SeismicTypedTransaction::Legacy(inner),
-        Signature::new(U256::from(1), U256::from(2), false),
-    )
+    SeismicTransactionSigned::new_unhashed(SeismicTypedTransaction::Eip2930(inner), signature)
 }
 
-#[test]
-fn corrupt_db_entry_returns_decode_error() {
+#[allow(clippy::expect_used, clippy::unwrap_used)]
+fn assert_corrupt_zstd_entry_returns_decode_error(signature: SeismicSignature) {
     let db = create_test_rw_db();
     let tx_num: u64 = 0;
 
     // Write a valid transaction
     {
         let rw_tx = db.tx_mut().expect("failed to open write tx");
-        rw_tx.put::<TxTable>(tx_num, valid_test_tx()).expect("failed to write tx");
+        rw_tx.put::<TxTable>(tx_num, valid_test_tx(signature.clone())).expect("failed to write tx");
         rw_tx.commit().expect("failed to commit");
     }
 
@@ -65,15 +62,17 @@ fn corrupt_db_entry_returns_decode_error() {
     // Overwrite with corrupt bytes that have the zstd flag set.
     //
     // `Compact` layout of `SeismicTransactionSigned`:
-    //   byte 0:       flags — bit 0: sig high bit, bits 1-2: tx type, bit 3: zstd flag
-    //   bytes 1-64:   signature (r: 32 bytes, s: 32 bytes)
-    //   bytes 65+:    transaction body (zstd compressed if bit 3 is set)
+    //   byte 0:       flags — bit 0: ECDSA parity / 0 for PQ, bits 1-2: tx type, bit 3: zstd flag
+    //   then:         tagged signature (0x00 || r || s, or 0x01 || len(pk) || pk || len(sig) ||
+    // sig)   then:         transaction body (zstd compressed if bit 3 is set)
     {
         let rw_tx = db.tx_mut().expect("failed to open write tx");
         let key = RawKey::<u64>::new(tx_num);
 
-        let mut corrupt_bytes = vec![ZSTD_FLAG];
-        corrupt_bytes.extend_from_slice(&[0x01; SIGNATURE_LEN]);
+        let mut sig_bytes = Vec::new();
+        let sig_bit = signature.to_compact(&mut sig_bytes) as u8;
+        let mut corrupt_bytes = vec![ZSTD_FLAG | (1 << 1) | sig_bit];
+        corrupt_bytes.extend_from_slice(&sig_bytes);
         corrupt_bytes.extend_from_slice(&[0xDE, 0xAD, 0xBE, 0xEF, 0x00, 0x01]);
         let corrupt_value = RawValue::<<TxTable as Table>::Value>::from_vec(corrupt_bytes);
 
@@ -113,4 +112,38 @@ fn corrupt_db_entry_returns_decode_error() {
         captured.contains("Failed to decompress"),
         "expected zstd panic to fire internally, got: '{captured}'",
     );
+}
+
+#[test]
+fn corrupt_db_entry_returns_decode_error() {
+    assert_corrupt_zstd_entry_returns_decode_error(SeismicSignature::MlDsa65(PqSignature::new(
+        vec![1; PqSignature::PUBLIC_KEY_LEN].into(),
+        vec![2; PqSignature::SIGNATURE_LEN].into(),
+    )));
+    assert_corrupt_zstd_entry_returns_decode_error(SeismicSignature::Ecdsa(Signature::new(
+        U256::from(1),
+        U256::from(2),
+        false,
+    )));
+}
+
+#[test]
+fn corrupt_signature_tag_returns_decode_error() {
+    let db = create_test_rw_db();
+    let tx_num: u64 = 0;
+
+    {
+        let rw_tx = db.tx_mut().expect("failed to open write tx");
+        let key = RawKey::<u64>::new(tx_num);
+        // Flags byte followed by invalid signature scheme tag 0xff.
+        let corrupt_value = RawValue::<<TxTable as Table>::Value>::from_vec(vec![0x02, 0xff, 0x00]);
+        let mut cursor = rw_tx.cursor_write::<RawTable<TxTable>>().expect("failed to open cursor");
+        cursor.upsert(key, &corrupt_value).expect("failed to write corrupt data");
+        rw_tx.commit().expect("failed to commit corrupt data");
+    }
+
+    let ro_tx = db.tx().expect("failed to open read tx");
+    let result: Result<Option<SeismicTransactionSigned>, DatabaseError> =
+        ro_tx.get::<TxTable>(tx_num);
+    assert!(matches!(result, Err(DatabaseError::Decode)), "got: {result:?}");
 }
