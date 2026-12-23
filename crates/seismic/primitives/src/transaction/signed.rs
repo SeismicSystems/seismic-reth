@@ -546,6 +546,10 @@ impl reth_codecs::Compact for SeismicTransactionSigned {
     #[cfg(feature = "std")]
     fn try_from_compact(buf: &[u8], _len: usize) -> Option<(Self, &[u8])> {
         let (&bitflags, buf) = buf.split_first()?;
+        // Only parity, transaction type and compression occupy the low four bits.
+        if bitflags & 0xf0 != 0 {
+            return None
+        }
         let bitflags = bitflags as usize;
 
         let (signature, buf) = SeismicSignature::try_from_compact(buf, bitflags & 1)?;

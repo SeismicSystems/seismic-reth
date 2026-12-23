@@ -65,7 +65,7 @@ fn read_seismic_signature(buf: &[u8], sig_bit: usize) -> Option<(SeismicSignatur
             let (sig, tail) = Signature::from_compact(rest, sig_bit);
             Some((SeismicSignature::Ecdsa(sig), tail))
         }
-        COMPACT_SIG_TAG_ML_DSA_65 => {
+        COMPACT_SIG_TAG_ML_DSA_65 if sig_bit == 0 => {
             let (pq, tail) = read_pq_signature(rest)?;
             Some((SeismicSignature::MlDsa65(pq), tail))
         }
