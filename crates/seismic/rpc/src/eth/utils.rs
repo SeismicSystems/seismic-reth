@@ -325,6 +325,8 @@ fn seismic_recent_block_hash_error(hash: B256) -> EthApiError {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing, clippy::unreachable)]
 mod test {
+    mod typed_data;
+
     use crate::utils::{
         recover_typed_data_request, resolve_seismic_call, seismic_override_call_request,
         SeismicCall,
@@ -667,7 +669,7 @@ mod test {
     #[test]
     fn input_size_gate_rejects_over_and_passes_at_limit() {
         // The shared gate used by both submission paths (bytes via `recover_raw_seismic_call_tx`,
-        // typed-data via the `convert_*` arm): at the cap is allowed, one byte over is rejected.
+        // typed-data via `decode_bounded`): at the cap is allowed, one byte over is rejected.
         let cap = reth_node_core::args::seismic_rpc_args().max_signed_read_input_bytes;
         assert!(super::check_signed_read_input_size(cap).is_ok());
         let err = super::check_signed_read_input_size(cap + 1).unwrap_err().to_string();
