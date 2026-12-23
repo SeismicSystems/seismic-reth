@@ -1,9 +1,11 @@
-use alloy_primitives::{address, Address, Signature, B256};
+use alloy_primitives::{address, Address, B256};
 use alloy_sol_types::{eip712_domain, sol, SolStruct};
 use http::{HeaderMap, Response, StatusCode};
-use http_body_util::BodyExt;
+use http_body_util::{BodyExt, LengthLimitError, Limited};
 use jsonrpsee_http_client::{HttpBody, HttpRequest, HttpResponse};
 use rand::RngCore;
+use seismic_alloy_consensus::address_from_public_key;
+use seismic_crypto::pq::{MlDsa65, SignatureScheme};
 use serde::Deserialize;
 use std::{
     collections::HashMap,
@@ -41,11 +43,16 @@ sol! {
     }
 }
 
-/// Header name for the hex-encoded secp256k1 signature.
+/// Header name for the hex-encoded `public_key ‖ signature` of the request signer.
 pub const SIGNATURE_HEADER: &str = "X-Signature";
 
 /// Header name for the nonce (replay protection).
 pub const NONCE_HEADER: &str = "X-Nonce";
+
+/// Largest request body the layer buffers. It has to read the whole body before it can
+/// authenticate the caller, and the JSON-RPC server's own request limit only applies afterwards,
+/// in the inner service. Ops requests are single small JSON-RPC calls.
+pub const MAX_OPS_BODY_BYTES: usize = 64 * 1024;
 
 /// Sentinel address that ops governance transactions must target.
 pub const WHITELIST_TX_SENTINEL: Address = address!("1000000000000000000000000000000000000006");
@@ -271,10 +278,16 @@ where
         let config = self.config.clone();
 
         Box::pin(async move {
-            // Collect the body.
+            // Collect the body, up to the ops limit.
             let (parts, body) = req.into_parts();
-            let body_bytes = match body.collect().await {
+            let body_bytes = match Limited::new(body, MAX_OPS_BODY_BYTES).collect().await {
                 Ok(collected) => collected.to_bytes(),
+                Err(err) if err.is::<LengthLimitError>() => {
+                    return Ok(error_response(
+                        StatusCode::PAYLOAD_TOO_LARGE,
+                        "Request body too large",
+                    ))
+                }
                 Err(_) => {
                     return Ok(error_response(
                         StatusCode::BAD_REQUEST,
@@ -303,6 +316,12 @@ where
 
             let needs_nonce = method == "ops_getStorageAt";
             let is_get_nonce_method = method == "ops_getNonce";
+            if !needs_nonce && !is_get_nonce_method {
+                return Ok(error_response(
+                    StatusCode::BAD_REQUEST,
+                    "Unknown or unsupported ops method",
+                ));
+            }
             let nonce = if needs_nonce {
                 match extract_header(&parts.headers, NONCE_HEADER) {
                     Some(n) => Some(n.to_string()),
@@ -322,12 +341,15 @@ where
                 }
             };
 
-            // Compute the EIP-712 signing hash.
-            let signing_nonce = nonce.as_deref().unwrap_or("");
-            let hash = eip712_signing_hash(&body_bytes, signing_nonce, config.chain_id);
+            // Enforce exact hex width before decoding or hashing to avoid unbounded allocations
+            // and redundant verification work on malformed headers.
+            let sig_hex = sig_hex.strip_prefix("0x").unwrap_or(&sig_hex);
+            let expected_sig_bytes = MlDsa65::PUBLIC_KEY_LEN + MlDsa65::SIGNATURE_LEN;
+            if sig_hex.len() != expected_sig_bytes * 2 {
+                return Ok(error_response(StatusCode::BAD_REQUEST, "Invalid signature length"));
+            }
 
             // Parse the signature.
-            let sig_hex = sig_hex.strip_prefix("0x").unwrap_or(&sig_hex);
             let sig_bytes = match alloy_primitives::hex::decode(sig_hex) {
                 Ok(b) => b,
                 Err(e) => {
@@ -338,27 +360,17 @@ where
                 }
             };
 
-            let signature = match Signature::try_from(sig_bytes.as_slice()) {
-                Ok(s) => s,
-                Err(e) => {
-                    return Ok(error_response(
-                        StatusCode::BAD_REQUEST,
-                        &format!("Invalid signature: {e}"),
-                    ))
-                }
+            let Some((public_key, signature)) = sig_bytes.split_at_checked(MlDsa65::PUBLIC_KEY_LEN)
+            else {
+                return Ok(error_response(
+                    StatusCode::BAD_REQUEST,
+                    "Invalid signature: shorter than a public key",
+                ))
             };
-
-            // Recover the signer address.
-            let recovered_address =
-                match alloy_consensus::crypto::secp256k1::recover_signer(&signature, hash) {
-                    Ok(addr) => addr,
-                    Err(_) => {
-                        return Ok(error_response(
-                            StatusCode::UNAUTHORIZED,
-                            "Signature recovery failed",
-                        ))
-                    }
-                };
+            // The signer is the address of the supplied public key. It is checked against the
+            // whitelist before the signature is verified, so a caller without a whitelisted key
+            // cannot make the node hash the body and run an ML-DSA-65 verification.
+            let recovered_address = address_from_public_key(public_key);
 
             // If we can't read the canonical head we can't evaluate block-based
             // whitelist expiry. Fail closed with 503 rather than substituting a
@@ -373,12 +385,19 @@ where
                 }
             };
 
-            if is_get_nonce_method {
-                config.whitelist.evict_expired(current_block);
-                if !config.whitelist.is_authorized(&recovered_address, current_block) {
-                    return Ok(error_response(StatusCode::UNAUTHORIZED, "Key not whitelisted"));
-                }
+            config.whitelist.evict_expired(current_block);
+            if !config.whitelist.is_authorized(&recovered_address, current_block) {
+                return Ok(error_response(StatusCode::UNAUTHORIZED, "Key not whitelisted"));
+            }
 
+            // Verify the signature over the EIP-712 signing hash under that key.
+            let signing_nonce = nonce.as_deref().unwrap_or("");
+            let hash = eip712_signing_hash(&body_bytes, signing_nonce, config.chain_id);
+            if !MlDsa65::verify(public_key, hash.as_slice(), signature) {
+                return Ok(error_response(StatusCode::UNAUTHORIZED, "Signature recovery failed"));
+            }
+
+            if is_get_nonce_method {
                 let requested_address = match requested_nonce_address(&body_bytes) {
                     Ok(address) => address,
                     Err(err) => return Ok(error_response(StatusCode::BAD_REQUEST, &err)),
@@ -390,17 +409,6 @@ where
                         "Can only query your own nonce",
                     ));
                 }
-            } else if needs_nonce {
-                // ops_getStorageAt: require whitelisted address.
-                config.whitelist.evict_expired(current_block);
-                if !config.whitelist.is_authorized(&recovered_address, current_block) {
-                    return Ok(error_response(StatusCode::UNAUTHORIZED, "Key not whitelisted"));
-                }
-            } else {
-                return Ok(error_response(
-                    StatusCode::BAD_REQUEST,
-                    "Unknown or unsupported ops method",
-                ));
             }
 
             if needs_nonce {
@@ -479,6 +487,9 @@ fn parse_address_param(value: Option<&serde_json::Value>, field: &str) -> Result
     let addr = value.as_str().ok_or_else(|| format!("Invalid {field}"))?;
     addr.parse::<Address>().map_err(|e| e.to_string())
 }
+
+#[cfg(test)]
+mod pq_tests;
 
 #[cfg(test)]
 mod tests {

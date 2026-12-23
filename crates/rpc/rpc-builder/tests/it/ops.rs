@@ -2,14 +2,14 @@
 
 use crate::utils::test_address;
 use alloy_primitives::{Address, FlaggedStorage, B256, U256};
-use alloy_signer::Signer;
-use alloy_signer_local::PrivateKeySigner;
 use reth_provider::test_utils::{ExtendedAccount, MockEthProvider};
 use reth_rpc::OpsApi;
 use reth_rpc_api::OpsApiServer;
 use reth_rpc_builder::body_auth::{BodyAuthRpcModule, BodyAuthServerConfig, BodyAuthServerHandle};
 use reth_rpc_layer::{eip712_signing_hash, CurrentBlockFn, SignatureAuthConfig, Whitelist};
 use reth_tasks::TokioTaskExecutor;
+use seismic_alloy_consensus::PqSignature;
+use seismic_alloy_network::wallet::PqSigner;
 use std::sync::{
     atomic::{AtomicU64, Ordering},
     Arc,
@@ -94,17 +94,27 @@ fn get_nonce_request(address: Address, id: u64) -> String {
     .to_string()
 }
 
+fn random_signer() -> PqSigner {
+    PqSigner::from_seed(&B256::random().0)
+}
+
+/// The `X-Signature` header value: hex of `public_key ‖ signature`.
+fn signature_header(signature: &PqSignature) -> String {
+    alloy_primitives::hex::encode(
+        [signature.public_key().as_ref(), signature.signature().as_ref()].concat(),
+    )
+}
+
 async fn send_signed_request(
     url: &str,
     body: &str,
-    signer: &PrivateKeySigner,
+    signer: &PqSigner,
     nonce: Option<&str>,
 ) -> reqwest::Response {
     let signing_nonce = nonce.unwrap_or("");
     let hash = eip712_signing_hash(body.as_bytes(), signing_nonce, TEST_CHAIN_ID);
 
-    let signature = signer.sign_hash(&hash).await.unwrap();
-    let sig_hex = alloy_primitives::hex::encode(signature.as_bytes());
+    let sig_hex = signature_header(&signer.sign_hash(&hash));
 
     let mut req = reqwest::Client::new()
         .post(url)
@@ -123,7 +133,7 @@ const FAR_FUTURE_BLOCK: u64 = 1_000_000;
 #[tokio::test(flavor = "multi_thread")]
 async fn test_ops_request_without_signature_is_rejected() {
     reth_tracing::init_test_tracing();
-    let admin = PrivateKeySigner::random();
+    let admin = random_signer();
     let (handle, _, _) = launch_ops_with_admin(admin.address()).await;
 
     let body = get_storage_request(Address::ZERO, B256::ZERO, 1);
@@ -138,10 +148,47 @@ async fn test_ops_request_without_signature_is_rejected() {
     assert_eq!(resp.status(), reqwest::StatusCode::BAD_REQUEST);
 }
 
+/// The signer is the address of the public key in the header, so the signature must verify
+/// under that key: a whitelisted key next to someone else's signature is rejected.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_ops_whitelisted_public_key_with_foreign_signature_is_rejected() {
+    reth_tracing::init_test_tracing();
+    let reader = random_signer();
+    let (handle, whitelist, _) = launch_ops_with_admin(random_signer().address()).await;
+    whitelist.add(reader.address(), FAR_FUTURE_BLOCK);
+
+    let body = get_storage_request(CONTRACT_ADDRESS, STORAGE_SLOT, 1);
+    let hash = eip712_signing_hash(body.as_bytes(), "0", TEST_CHAIN_ID);
+    let forged = PqSignature::new(
+        reader.sign_hash(&hash).public_key().clone(),
+        random_signer().sign_hash(&hash).signature().clone(),
+    );
+    for (sig_hex, status) in [
+        (signature_header(&forged), reqwest::StatusCode::UNAUTHORIZED),
+        // A 65-byte ECDSA signature is shorter than a public key.
+        (alloy_primitives::hex::encode([0x1b; 65]), reqwest::StatusCode::BAD_REQUEST),
+    ] {
+        let resp = reqwest::Client::new()
+            .post(handle.http_url())
+            .header("Content-Type", "application/json")
+            .header("X-Signature", sig_hex)
+            .header("X-Nonce", "0")
+            .body(body.clone())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), status);
+    }
+
+    // The same request under the reader's own signature is served.
+    let resp = send_signed_request(&handle.http_url(), &body, &reader, Some("0")).await;
+    assert_eq!(resp.status(), reqwest::StatusCode::OK);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn test_ops_get_storage_at_requires_whitelisted_key() {
     reth_tracing::init_test_tracing();
-    let admin = PrivateKeySigner::random();
+    let admin = random_signer();
     let (handle, _, _) = launch_ops_with_admin(admin.address()).await;
     let url = handle.http_url();
 
@@ -151,7 +198,7 @@ async fn test_ops_get_storage_at_requires_whitelisted_key() {
     assert_eq!(resp.status(), reqwest::StatusCode::UNAUTHORIZED);
 
     // Random key should NOT be able to call getStorageAt
-    let random = PrivateKeySigner::random();
+    let random = random_signer();
     let resp = send_signed_request(&url, &body, &random, Some("0")).await;
     assert_eq!(resp.status(), reqwest::StatusCode::UNAUTHORIZED);
 }
@@ -159,8 +206,8 @@ async fn test_ops_get_storage_at_requires_whitelisted_key() {
 #[tokio::test(flavor = "multi_thread")]
 async fn test_ops_whitelisted_key_can_read_storage() {
     reth_tracing::init_test_tracing();
-    let admin = PrivateKeySigner::random();
-    let reader = PrivateKeySigner::random();
+    let admin = random_signer();
+    let reader = random_signer();
     let (handle, whitelist, _current_block) = launch_ops_with_admin(admin.address()).await;
     let url = handle.http_url();
 
@@ -190,8 +237,8 @@ async fn test_ops_whitelisted_key_can_read_storage() {
 #[tokio::test(flavor = "multi_thread")]
 async fn test_ops_whitelist_expires() {
     reth_tracing::init_test_tracing();
-    let admin = PrivateKeySigner::random();
-    let reader = PrivateKeySigner::random();
+    let admin = random_signer();
+    let reader = random_signer();
     let (handle, whitelist, current_block) = launch_ops_with_admin(admin.address()).await;
     let url = handle.http_url();
 
@@ -214,8 +261,8 @@ async fn test_ops_whitelist_expires() {
 #[tokio::test(flavor = "multi_thread")]
 async fn test_ops_expired_whitelist_cannot_read_storage() {
     reth_tracing::init_test_tracing();
-    let admin = PrivateKeySigner::random();
-    let reader = PrivateKeySigner::random();
+    let admin = random_signer();
+    let reader = random_signer();
     let (handle, whitelist, current_block) = launch_ops_with_admin(admin.address()).await;
     let url = handle.http_url();
 
@@ -241,8 +288,8 @@ async fn test_ops_expired_whitelist_cannot_read_storage() {
 #[tokio::test(flavor = "multi_thread")]
 async fn test_ops_get_nonce_for_whitelisted_key() {
     reth_tracing::init_test_tracing();
-    let admin = PrivateKeySigner::random();
-    let reader = PrivateKeySigner::random();
+    let admin = random_signer();
+    let reader = random_signer();
     let (handle, whitelist, _current_block) = launch_ops_with_admin(admin.address()).await;
     let url = handle.http_url();
 
@@ -258,9 +305,9 @@ async fn test_ops_get_nonce_for_whitelisted_key() {
 #[tokio::test(flavor = "multi_thread")]
 async fn test_ops_get_nonce_rejects_other_address() {
     reth_tracing::init_test_tracing();
-    let admin = PrivateKeySigner::random();
-    let reader = PrivateKeySigner::random();
-    let other = PrivateKeySigner::random();
+    let admin = random_signer();
+    let reader = random_signer();
+    let other = random_signer();
     let (handle, whitelist, _current_block) = launch_ops_with_admin(admin.address()).await;
     let url = handle.http_url();
 
@@ -277,8 +324,8 @@ async fn test_ops_fails_closed_when_current_block_unavailable() {
     // whitelist expiry. The middleware must fail closed (503) rather than
     // substituting a default that would silently authorize every entry.
     reth_tracing::init_test_tracing();
-    let admin = PrivateKeySigner::random();
-    let reader = PrivateKeySigner::random();
+    let admin = random_signer();
+    let reader = random_signer();
 
     // Closure simulates a broken provider read.
     let broken_block_fn: CurrentBlockFn = Arc::new(|| None);
@@ -297,4 +344,50 @@ async fn test_ops_fails_closed_when_current_block_unavailable() {
         reqwest::StatusCode::SERVICE_UNAVAILABLE,
         "broken provider must produce 503, not silently authorize"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_ops_rejects_unknown_method_and_oversized_signature_before_verify() {
+    reth_tracing::init_test_tracing();
+    let admin = random_signer();
+    let (handle, _, _) = launch_ops_with_admin(admin.address()).await;
+    let url = handle.http_url();
+
+    // Unknown method is rejected before requiring or verifying X-Signature.
+    let unknown_body = serde_json::json!({
+        "jsonrpc": "2.0",
+        "method": "ops_unknownMethod",
+        "params": [],
+        "id": 1
+    })
+    .to_string();
+    let resp = reqwest::Client::new()
+        .post(&url)
+        .header("Content-Type", "application/json")
+        .body(unknown_body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), reqwest::StatusCode::BAD_REQUEST);
+    let text = resp.text().await.unwrap();
+    assert!(text.contains("Unknown or unsupported ops method"), "{text}");
+
+    // Oversized X-Signature is rejected as 400 Bad Request before decoding or verifying.
+    let read_body = get_storage_request(CONTRACT_ADDRESS, STORAGE_SLOT, 2);
+    let oversized_sig = alloy_primitives::hex::encode(vec![
+        0xab;
+        PqSignature::PUBLIC_KEY_LEN +
+            PqSignature::SIGNATURE_LEN +
+            1
+    ]);
+    let resp = reqwest::Client::new()
+        .post(&url)
+        .header("Content-Type", "application/json")
+        .header("X-Signature", oversized_sig)
+        .header("X-Nonce", "0")
+        .body(read_body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), reqwest::StatusCode::BAD_REQUEST);
 }
