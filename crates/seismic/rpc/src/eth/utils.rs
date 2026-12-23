@@ -156,7 +156,7 @@ fn ensure_signed_read_request(request: &SeismicTransactionRequest) -> Result<(),
 }
 
 /// Enforce the configured signed-read byte limit before signature verification and decryption.
-/// The raw path counts the received bytes. The typed path first bounds hex calldata and then
+/// The raw path counts the received bytes. The typed path first bounds calldata and then
 /// checks the reconstructed envelope, including the KEM ciphertext and signature (ECDSA or
 /// ML-DSA-65).
 fn check_signed_read_input_size(len: usize) -> Result<(), EthApiError> {
