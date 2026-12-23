@@ -136,21 +136,13 @@ where
         }
         Ok(address)
     }
-}
 
-impl<N, Rpc> EthTransactions for SeismicEthApi<N, Rpc>
-where
-    N: RpcNodeCore,
-    Rpc: RpcConvert<Primitives = N::Primitives, Error = SeismicEthApiError>,
-{
-    fn signers(&self) -> &SignersForRpc<Self::Provider, Self::NetworkTypes> {
-        self.inner.signers()
-    }
-
-    async fn send_raw_transaction(&self, tx: Bytes) -> Result<B256, Self::Error> {
-        let recovered: Recovered<
-            <<Self::Pool as TransactionPool>::Transaction as PoolTransaction>::Pooled,
-        > = recover_raw_transaction(&tx)?;
+    async fn submit_recovered_raw_transaction(
+        &self,
+        recovered: Recovered<
+            <<<Self as RpcNodeCore>::Pool as TransactionPool>::Transaction as PoolTransaction>::Pooled,
+        >,
+    ) -> Result<B256, <Self as reth_rpc_eth_api::EthApiTypes>::Error> {
         tracing::debug!(target: "reth-seismic-rpc::eth", tx_hash = %recovered.tx_hash(), "serving seismic_eth_api::send_raw_transaction");
 
         if let Some(whitelist) = self.ops_whitelist.as_ref() {
@@ -159,7 +151,8 @@ where
             }
         }
 
-        let pool_transaction = <Self::Pool as TransactionPool>::Transaction::from_pooled(recovered);
+        let pool_transaction =
+            <<Self as RpcNodeCore>::Pool as TransactionPool>::Transaction::from_pooled(recovered);
 
         // Submit with `External` origin (upstream reth uses `Local` for RPC submissions).
         //
@@ -179,9 +172,26 @@ where
             .pool()
             .add_transaction(TransactionOrigin::External, pool_transaction)
             .await
-            .map_err(Self::Error::from_eth_err)?;
+            .map_err(<Self as reth_rpc_eth_api::EthApiTypes>::Error::from_eth_err)?;
 
         Ok(hash)
+    }
+}
+
+impl<N, Rpc> EthTransactions for SeismicEthApi<N, Rpc>
+where
+    N: RpcNodeCore,
+    Rpc: RpcConvert<Primitives = N::Primitives, Error = SeismicEthApiError>,
+{
+    fn signers(&self) -> &SignersForRpc<Self::Provider, Self::NetworkTypes> {
+        self.inner.signers()
+    }
+
+    async fn send_raw_transaction(&self, tx: Bytes) -> Result<B256, Self::Error> {
+        let recovered: Recovered<
+            <<Self::Pool as TransactionPool>::Transaction as PoolTransaction>::Pooled,
+        > = recover_raw_transaction(&tx)?;
+        self.submit_recovered_raw_transaction(recovered).await
     }
 
     /// Sentinel txs targeting [`WHITELIST_TX_SENTINEL`] are intercepted at the
@@ -216,7 +226,7 @@ where
             ))));
         }
 
-        let hash = EthTransactions::send_raw_transaction(self, tx).await?;
+        let hash = self.submit_recovered_raw_transaction(recovered).await?;
         let mut stream = self.provider().canonical_state_stream();
         const TIMEOUT_DURATION: tokio::time::Duration = tokio::time::Duration::from_secs(30);
         tokio::time::timeout(TIMEOUT_DURATION, async {
