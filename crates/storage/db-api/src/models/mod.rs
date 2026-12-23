@@ -202,13 +202,8 @@ macro_rules! impl_compression_for_compact {
 
             impl$(<$($generic: core::fmt::Debug + Send + Sync + Compact),*>)? Decompress for $name$(<$($generic),*>)? {
                 fn decompress(value: &[u8]) -> Result<$name$(<$($generic),*>)?, $crate::DatabaseError> {
-                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        Compact::from_compact(value, value.len())
-                    }));
-                    match result {
-                        Ok((obj, _)) => Ok(obj),
-                        Err(_) => Err($crate::DatabaseError::Decode),
-                    }
+                    Self::try_from_compact(value, value.len()).map(|(obj, _)| obj)
+                        .ok_or($crate::DatabaseError::Decode)
                 }
             }
         )+
