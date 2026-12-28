@@ -129,7 +129,7 @@ mod tests {
     use crate::PruneLimiter;
     use alloy_primitives::Address;
     use reth_db_api::tables;
-    use reth_provider::{DBProvider, DatabaseProviderFactory};
+    use reth_provider::DatabaseProviderFactory;
     use reth_stages::test_utils::TestStageDB;
 
     #[test]
