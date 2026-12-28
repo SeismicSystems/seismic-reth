@@ -1725,8 +1725,12 @@ impl<T: PoolTransaction> AllTransactions<T> {
                 self.tx_counter.get(&transaction.sender_id()).copied().unwrap_or_default();
 
             // Reject transactions if sender's capacity is exceeded.
-            // If transaction's nonce matches on-chain nonce always let it through
-            if current_txs >= self.max_account_slots && transaction.nonce() > on_chain_nonce {
+            // If transaction's nonce matches on-chain nonce always let it through.
+            // Replacements of an existing transaction don't increase the sender's count.
+            if current_txs >= self.max_account_slots &&
+                transaction.nonce() > on_chain_nonce &&
+                !self.txs.contains_key(&transaction.transaction_id)
+            {
                 return Err(InsertErr::ExceededSenderTransactionsCapacity {
                     transaction: Arc::new(transaction),
                 })
@@ -2740,6 +2744,35 @@ mod tests {
     }
 
     #[test]
+    fn insert_replace_underpriced_rounds_up_minimum_bump() {
+        let on_chain_balance = U256::ZERO;
+        let on_chain_nonce = 0;
+        let mut f = MockTransactionFactory::default();
+        let mut pool = AllTransactions { minimal_protocol_basefee: 0, ..Default::default() };
+        let mut tx = MockTransaction::eip1559().inc_price().inc_limit();
+        tx.set_priority_fee(1);
+        tx.set_max_fee(1);
+
+        let first = f.validated(tx.clone());
+        let _ = pool.insert_tx(first.clone(), on_chain_balance, on_chain_nonce).unwrap();
+
+        let mut replacement = f.validated(tx.rng_hash().inc_price());
+        replacement.transaction.set_priority_fee(1);
+        replacement.transaction.set_max_fee(2);
+        let err =
+            pool.insert_tx(replacement.clone(), on_chain_balance, on_chain_nonce).unwrap_err();
+        assert!(matches!(err, InsertErr::Underpriced { .. }));
+        assert!(pool.contains(first.hash()));
+        assert_eq!(pool.len(), 1);
+
+        replacement.transaction.set_priority_fee(2);
+        replacement.transaction.set_max_fee(2);
+        let replaced = pool.insert_tx(replacement, on_chain_balance, on_chain_nonce).unwrap();
+        assert!(replaced.replaced_tx.is_some());
+        assert_eq!(pool.len(), 1);
+    }
+
+    #[test]
     fn insert_conflicting_type_normal_to_blob() {
         let on_chain_balance = U256::from(10_000);
         let on_chain_nonce = 0;
@@ -2892,6 +2925,42 @@ mod tests {
         assert!(pool
             .insert_tx(f.validated(unblocked_tx), on_chain_balance, on_chain_nonce)
             .is_ok());
+    }
+
+    #[test]
+    fn replace_at_sender_capacity() {
+        let on_chain_balance = U256::from(1_000);
+        let on_chain_nonce = 0;
+        let mut f = MockTransactionFactory::default();
+        let mut pool = AllTransactions::default();
+
+        let mut tx = MockTransaction::eip1559().with_nonce(on_chain_nonce);
+        pool.insert_tx(f.validated(tx.clone()), on_chain_balance, on_chain_nonce).unwrap();
+        for _ in 1..pool.max_account_slots {
+            tx = tx.next();
+            pool.insert_tx(f.validated(tx.clone()), on_chain_balance, on_chain_nonce).unwrap();
+        }
+        let sender = f.ids.sender_id(tx.get_sender()).unwrap();
+        assert_eq!(pool.tx_count(sender), pool.max_account_slots);
+
+        // a fee-bumped replacement of the highest nonce does not change the sender's count
+        let replacement = f.validated(tx.clone().rng_hash().inc_price_by(tx.get_gas_price()));
+        let InsertOk { replaced_tx, .. } =
+            pool.insert_tx(replacement.clone(), on_chain_balance, on_chain_nonce).unwrap();
+        assert_eq!(replaced_tx.unwrap().0.hash(), tx.hash());
+        assert!(!pool.contains(tx.hash()));
+        assert!(pool.contains(replacement.hash()));
+        assert_eq!(pool.tx_count(sender), pool.max_account_slots);
+
+        // an underpriced replacement is still rejected as such
+        let underpriced = f.validated(tx.clone().rng_hash());
+        let err = pool.insert_tx(underpriced, on_chain_balance, on_chain_nonce).unwrap_err();
+        assert!(matches!(err, InsertErr::Underpriced { .. }));
+
+        // a new nonce is still over capacity
+        let err =
+            pool.insert_tx(f.validated(tx.next()), on_chain_balance, on_chain_nonce).unwrap_err();
+        assert!(matches!(err, InsertErr::ExceededSenderTransactionsCapacity { .. }));
     }
 
     #[test]
