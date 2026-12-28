@@ -51,3 +51,15 @@ pub(crate) fn create_cors_layer(http_cors_domains: &str) -> Result<CorsLayer, Co
     };
     Ok(cors)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_wildcard_with_spaces_rejected() {
+        // Wildcard with leading space should still be rejected
+        let result = create_cors_layer("http://example.com, *");
+        assert!(matches!(result, Err(CorsDomainError::WildCardNotAllowed { .. })));
+    }
+}
