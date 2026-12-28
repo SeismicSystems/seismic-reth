@@ -47,8 +47,12 @@ fn get_bearer(headers: &HeaderMap) -> Option<String> {
     let header = headers.get(header::AUTHORIZATION)?;
     let auth: &str = header.to_str().ok()?;
     let prefix = "Bearer ";
-    let index = auth.find(prefix)?;
-    let token: &str = &auth[index + prefix.len()..];
+
+    if !auth.starts_with(prefix) {
+        return None;
+    }
+
+    let token: &str = &auth[prefix.len()..];
     Some(token.into())
 }
 
