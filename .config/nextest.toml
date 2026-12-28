@@ -2,6 +2,12 @@
 retries = { backoff = "exponential", count = 3, delay = "5s", jitter = true, max-delay = "30s" }
 slow-timeout = { period = "300s", terminate-after = 6 }
 
+# The three-node sync test can stall under load. Allow nextest to retry it
+# before the integration job's 30-minute deadline.
+[[profile.default.overrides]]
+filter = 'package(=reth-seismic-node) & test(=p2p::can_sync)'
+slow-timeout = { period = "300s", terminate-after = 1 }
+
 # These Seismic audit-regression tests normally pass in about 11s: most of that is the forked
 # e2e helper's empty-payload wait before the crafted payload is submitted. 60s leaves room for CI
 # variance but fails much earlier than the 30m job timeout.
