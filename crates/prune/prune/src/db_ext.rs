@@ -19,11 +19,10 @@ pub(crate) trait DbTxPruneExt: DbTxMut {
         mut delete_callback: impl FnMut(TableRow<T>),
     ) -> Result<(usize, bool), DatabaseError> {
         let mut cursor = self.cursor_write::<T>()?;
-        let mut keys = keys.into_iter();
 
         let mut deleted_entries = 0;
 
-        for key in &mut keys {
+        for key in keys {
             if limiter.is_limit_reached() {
                 debug!(
                     target: "providers::db",
@@ -33,7 +32,7 @@ pub(crate) trait DbTxPruneExt: DbTxMut {
                     table = %T::NAME,
                     "Pruning limit reached"
                 );
-                break
+                return Ok((deleted_entries, false))
             }
 
             let row = cursor.seek_exact(key)?;
@@ -45,8 +44,7 @@ pub(crate) trait DbTxPruneExt: DbTxMut {
             }
         }
 
-        let done = keys.next().is_none();
-        Ok((deleted_entries, done))
+        Ok((deleted_entries, true))
     }
 
     /// Prune the table for the specified key range.
