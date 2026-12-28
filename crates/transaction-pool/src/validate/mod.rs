@@ -461,9 +461,15 @@ impl<T: PoolTransaction> ValidPoolTransaction<T> {
         //
         // The bump is different for EIP-4844 and other transactions. See `PriceBumpConfig`.
         let price_bump = price_bumps.price_bump(self.tx_type());
+        // Compare the exact percentage before rounding. Widen both products so
+        // even a maximum fee or configured bump cannot overflow.
+        let insufficient = |old: u128, new: u128| {
+            new < old ||
+                U256::from(new - old) * U256::from(100) <
+                    U256::from(old) * U256::from(price_bump)
+        };
 
-        // Check if the max fee per gas is underpriced.
-        if maybe_replacement.max_fee_per_gas() < self.max_fee_per_gas() * (100 + price_bump) / 100 {
+        if insufficient(self.max_fee_per_gas(), maybe_replacement.max_fee_per_gas()) {
             return true
         }
 
@@ -475,8 +481,7 @@ impl<T: PoolTransaction> ValidPoolTransaction<T> {
         // Check max priority fee per gas (relevant for EIP-1559 transactions only)
         if existing_max_priority_fee_per_gas != 0 &&
             replacement_max_priority_fee_per_gas != 0 &&
-            replacement_max_priority_fee_per_gas <
-                existing_max_priority_fee_per_gas * (100 + price_bump) / 100
+            insufficient(existing_max_priority_fee_per_gas, replacement_max_priority_fee_per_gas)
         {
             return true
         }
@@ -486,9 +491,7 @@ impl<T: PoolTransaction> ValidPoolTransaction<T> {
             // This enforces that blob txs can only be replaced by blob txs
             let replacement_max_blob_fee_per_gas =
                 maybe_replacement.transaction.max_fee_per_blob_gas().unwrap_or_default();
-            if replacement_max_blob_fee_per_gas <
-                existing_max_blob_fee_per_gas * (100 + price_bump) / 100
-            {
+            if insufficient(existing_max_blob_fee_per_gas, replacement_max_blob_fee_per_gas) {
                 return true
             }
         }
