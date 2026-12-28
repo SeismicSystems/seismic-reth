@@ -1725,8 +1725,12 @@ impl<T: PoolTransaction> AllTransactions<T> {
                 self.tx_counter.get(&transaction.sender_id()).copied().unwrap_or_default();
 
             // Reject transactions if sender's capacity is exceeded.
-            // If transaction's nonce matches on-chain nonce always let it through
-            if current_txs >= self.max_account_slots && transaction.nonce() > on_chain_nonce {
+            // If transaction's nonce matches on-chain nonce always let it through.
+            // Replacements of an existing transaction don't increase the sender's count.
+            if current_txs >= self.max_account_slots &&
+                transaction.nonce() > on_chain_nonce &&
+                !self.txs.contains_key(&transaction.transaction_id)
+            {
                 return Err(InsertErr::ExceededSenderTransactionsCapacity {
                     transaction: Arc::new(transaction),
                 })
