@@ -97,4 +97,28 @@ mod tests {
         let token = get_bearer(&headers);
         assert!(token.is_none());
     }
+
+    #[test]
+    fn auth_header_bearer_in_middle() {
+        // Test that "Bearer " must be at the start of the header, not in the middle
+        let jwt = "valid_token";
+        let bearer = format!("NotBearer Bearer {jwt}");
+        let mut headers = HeaderMap::new();
+        headers.insert(header::AUTHORIZATION, bearer.parse().unwrap());
+        let token = get_bearer(&headers);
+        // Function should return None since "Bearer " is not at the start
+        assert!(token.is_none());
+    }
+
+    #[test]
+    fn auth_header_bearer_without_space() {
+        // Test that "BearerBearer" is not treated as "Bearer "
+        let jwt = "valid_token";
+        let bearer = format!("BearerBearer {jwt}");
+        let mut headers = HeaderMap::new();
+        headers.insert(header::AUTHORIZATION, bearer.parse().unwrap());
+        let token = get_bearer(&headers);
+        // Function should return None since header doesn't start with "Bearer "
+        assert!(token.is_none());
+    }
 }

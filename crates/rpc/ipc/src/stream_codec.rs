@@ -213,14 +213,13 @@ mod tests {
             .decode(&mut buf)
             .expect("There should be no error in first 2nd test")
             .expect("There should be a request in 2nd whitespace test");
-        // TODO: maybe actually trim it out
-        assert_eq!(request2, "\n\n\n\n{ test: 2 }");
+        assert_eq!(request2, "{ test: 2 }");
 
         let request3 = codec
             .decode(&mut buf)
             .expect("There should be no error in first 3rd test")
             .expect("There should be a request in 3rd whitespace test");
-        assert_eq!(request3, "\n\r{\n test: 3 }");
+        assert_eq!(request3, "{\n test: 3 }");
 
         let request4 = codec.decode(&mut buf).expect("There should be no error in first 4th test");
         assert!(
@@ -257,8 +256,7 @@ mod tests {
 
     #[test]
     fn huge() {
-        let request = r#"
-		{
+        let request = r#"{
 			"jsonrpc":"2.0",
 			"method":"say_hello",
 			"params": [

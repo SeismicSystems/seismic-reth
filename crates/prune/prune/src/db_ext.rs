@@ -122,3 +122,32 @@ pub(crate) trait DbTxPruneExt: DbTxMut {
 }
 
 impl<Tx> DbTxPruneExt for Tx where Tx: DbTxMut {}
+
+#[cfg(test)]
+mod tests {
+    use super::DbTxPruneExt;
+    use crate::PruneLimiter;
+    use alloy_primitives::Address;
+    use reth_db_api::tables;
+    use reth_provider::{DBProvider, DatabaseProviderFactory};
+    use reth_stages::test_utils::TestStageDB;
+
+    #[test]
+    fn last_key_is_not_counted_as_pruned_when_limit_is_reached() {
+        let db = TestStageDB::default();
+        db.insert_transaction_senders((0..3).map(|key| (key, Address::ZERO))).unwrap();
+        let provider = db.factory.database_provider_rw().unwrap();
+        let prune = |keys| {
+            provider
+                .tx_ref()
+                .prune_table_with_iterator::<tables::TransactionSenders>(
+                    keys,
+                    &mut PruneLimiter::default().set_deleted_entries_limit(2),
+                    |_| {},
+                )
+                .unwrap()
+        };
+        assert_eq!(prune(0..3), (2, false));
+        assert_eq!(prune(2..3), (1, true));
+    }
+}
