@@ -36,8 +36,16 @@ reth-ethereum-primitives = { workspace = true, features = ["serde", "serde-binco
 revm.workspace = true
 alloy-primitives.workspace = true
 alloy-consensus.workspace = true
+alloy-signer.workspace = true
+alloy-signer-local.workspace = true
+
+# seismic
+seismic-alloy-consensus = { workspace = true, features = ["std"] }
+seismic-crypto.workspace = true
 
 # misc
+rand.workspace = true
+thiserror.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
@@ -48,5 +56,7 @@ reth-execution-errors.workspace = true
 proptest.workspace = true
 proptest-arbitrary-interop.workspace = true
 reth-execution-types.workspace = true
+reth-seismic-chainspec.workspace = true
+alloy-eips.workspace = true
 
 [features]

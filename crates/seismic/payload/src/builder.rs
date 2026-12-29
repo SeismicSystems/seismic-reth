@@ -36,6 +36,9 @@ type BestTransactionsIter<Pool> = Box<
 >;
 
 use super::SeismicBuilderConfig;
+use crate::benchmark::{
+    benchmark_transactions, BenchmarkConfig, BenchmarkTransactions, ParentBlock,
+};
 
 /// Seismic payload builder
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -191,10 +194,28 @@ where
     let block_gas_limit: u64 = builder.evm_mut().block().gas_limit;
     let base_fee = builder.evm_mut().block().basefee;
 
-    let mut best_txs = best_txs(BestTransactionsAttributes::new(
-        base_fee,
-        builder.evm_mut().block().blob_gasprice().map(|gasprice| gasprice as u64),
-    ));
+    // Benchmark mode replaces the pool with generated transactions.
+    let mut best_txs: BestTransactionsIter<Pool> = match BenchmarkConfig::from_env()
+        .map_err(PayloadBuilderError::other)?
+    {
+        Some(benchmark) => {
+            let parent = ParentBlock {
+                chain_id: chain_spec.chain().id(),
+                number: parent_header.number(),
+                hash: parent_header.hash(),
+            };
+            let transactions = benchmark_transactions(&benchmark, parent, |address| {
+                state_provider.account_nonce(&address).map(Option::unwrap_or_default)
+            })
+            .map_err(PayloadBuilderError::other)?;
+            debug!(target: "payload_builder", ?benchmark, count = transactions.len(), "using generated benchmark transactions");
+            Box::new(BenchmarkTransactions::new(transactions).map_err(PayloadBuilderError::other)?)
+        }
+        None => best_txs(BestTransactionsAttributes::new(
+            base_fee,
+            builder.evm_mut().block().blob_gasprice().map(|gasprice| gasprice as u64),
+        )),
+    };
     let mut total_fees = U256::ZERO;
 
     builder.apply_pre_execution_changes().map_err(|err| {

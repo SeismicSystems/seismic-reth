@@ -1,3 +1,19 @@
+# Not a production branch!
+
+This branch of Seismic Reth is the post-quantum stack with its payload building overridden for benchmarking. When `BENCHMARK_MODE` is set, the payload builder ignores the transaction pool and fills each block with generated transactions from known keys. To be used with <https://github.com/SeismicSystems/benchmark-block-builder>.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `BENCHMARK_MODE` | unset | Any value turns benchmark payloads on |
+| `BENCHMARK_TXN_COUNT` | `300` | Transactions per block |
+| `BENCHMARK_TARGET_GAS` | `140975` | Mean gas each transaction asks the `GasConsumer` contract to burn |
+| `BENCHMARK_STD_DEV` | `49436` | Standard deviation of that target |
+| `BENCHMARK_TX_KIND` | `pq-eip1559` | `pq-eip1559`, `ecdsa-eip1559`, `pq-seismic` or `ecdsa-seismic` |
+
+`pq-*` transactions are signed with ML-DSA-65 and `ecdsa-*` with secp256k1. `*-seismic` transactions are shielded type `0x4A` with ML-KEM-768 encrypted calldata, and need the node to run with `--seismic.purpose-keys-source built-in`. The gas targets of a block depend only on its height, so runs with different kinds do the same execution work.
+
+The dev genesis on this branch funds 1,000 senders per signature scheme, deploys `GasConsumer` at `0x…69` and raises the gas limit to 500M. The code is in `crates/seismic/payload/src/benchmark.rs`.
+
 # Seismic Reth
 
 [![forkdiff](https://github.com/SeismicSystems/seismic-reth/actions/workflows/gh-pages.yml/badge.svg?branch=seismic)](https://seismicsystems.github.io/seismic-reth/)

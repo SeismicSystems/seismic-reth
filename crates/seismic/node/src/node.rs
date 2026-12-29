@@ -739,7 +739,13 @@ impl SeismicPayloadBuilder {
     {
         let conf = ctx.payload_builder_config();
         let chain = ctx.chain_spec().chain();
-        let gas_limit = conf.gas_limit_for(chain);
+        // Benchmark blocks keep the genesis gas limit, which the benchmark genesis sizes for
+        // them. Without this the limit would drift towards the default target every block.
+        let gas_limit = if reth_seismic_payload_builder::benchmark::benchmark_mode_enabled() {
+            ctx.chain_spec().genesis.gas_limit
+        } else {
+            conf.gas_limit_for(chain)
+        };
 
         Ok(reth_seismic_payload_builder::SeismicPayloadBuilder::new(
             ctx.provider().clone(),
@@ -774,7 +780,13 @@ where
     ) -> eyre::Result<Self::PayloadBuilder> {
         let conf = ctx.payload_builder_config();
         let chain = ctx.chain_spec().chain();
-        let gas_limit = conf.gas_limit_for(chain);
+        // Benchmark blocks keep the genesis gas limit, which the benchmark genesis sizes for
+        // them. Without this the limit would drift towards the default target every block.
+        let gas_limit = if reth_seismic_payload_builder::benchmark::benchmark_mode_enabled() {
+            ctx.chain_spec().genesis.gas_limit
+        } else {
+            conf.gas_limit_for(chain)
+        };
 
         let payload_builder = reth_seismic_payload_builder::SeismicPayloadBuilder::new(
             ctx.provider().clone(),
