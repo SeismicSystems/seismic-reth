@@ -1,16 +1,16 @@
 //! Integration test: corrupt database entries return `DatabaseError::Decode`.
 //!
 //! Validates the full production code path:
-//!   MDBX read → `decode_one` → `Decompress::decompress` → `catch_unwind(from_compact)` →
+//!   MDBX read → `decode_one` → `Decompress::decompress` → `try_from_compact` →
 //! `DatabaseError`
 //!
-//! The zstd decompressor panics on malformed data, but `Decompress::decompress`
+//! The zstd decompressor panics on malformed data, but `try_from_compact`
 //! catches it and converts to `DatabaseError::Decode`. This prevents the node from
 //! crashing on corrupt DB entries (see: github.com/paradigmxyz/reth/issues/16052).
 
 use alloy_consensus::TxEip2930;
 use alloy_primitives::{Signature, TxKind, U256};
-use reth_codecs::Compact;
+use reth_codecs::alloy::transaction::SeismicCompact;
 use reth_db::{tables, test_utils::create_test_rw_db};
 use reth_db_api::{
     cursor::DbCursorRW,
