@@ -1,6 +1,8 @@
 //! API of a signed transaction.
 
-use crate::{InMemorySize, MaybeCompact, MaybeSerde, MaybeSerdeBincodeCompat};
+#[cfg(not(feature = "reth-codec"))]
+use crate::MaybeCompact;
+use crate::{InMemorySize, MaybeSerde, MaybeSerdeBincodeCompat};
 use alloc::fmt;
 use alloy_consensus::{
     transaction::{Recovered, RlpEcdsaEncodableTx, SignerRecoverable},
@@ -10,6 +12,8 @@ use alloy_eips::eip2718::{Decodable2718, Encodable2718};
 use alloy_primitives::{keccak256, Address, Signature, TxHash, B256};
 use alloy_rlp::{Decodable, Encodable};
 use core::hash::Hash;
+#[cfg(feature = "reth-codec")]
+use reth_codecs::CompactEncode as MaybeCompact;
 
 pub use alloy_consensus::crypto::RecoveryError;
 

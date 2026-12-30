@@ -1,5 +1,6 @@
 //! A signed Seismic transaction.
 
+#[cfg(test)]
 use alloc::vec::Vec;
 use alloy_consensus::{
     Signed, Transaction, TxEip1559, TxEip2930, TxEip4844, TxEip7702, TxLegacy, Typed2718,
@@ -20,8 +21,6 @@ use core::{
 use derive_more::{AsRef, Deref};
 #[cfg(any(test, feature = "reth-codec"))]
 use proptest as _;
-#[cfg(feature = "reth-codec")]
-use reth_codecs::Compact;
 use reth_primitives_traits::{
     sync::OnceLock, transaction::signed::RecoveryError, InMemorySize, SignedTransaction,
     SignerRecoverable,
@@ -463,147 +462,27 @@ impl Hash for SeismicTransactionSigned {
 }
 
 #[cfg(feature = "reth-codec")]
-impl reth_codecs::Compact for SeismicTransactionSigned {
-    fn to_compact<B>(&self, buf: &mut B) -> usize
-    where
-        B: bytes::BufMut + AsMut<[u8]>,
-    {
-        let start = buf.as_mut().len();
-
-        // Placeholder for bitflags.
-        // The first byte uses 4 bits as flags: IsCompressed[1bit], TxType[2bits], Signature[1bit]
-        buf.put_u8(0);
-
-        let sig_bit = self.signature.to_compact(buf) as u8;
-        let zstd_bit = self.transaction.input().len() >= 32;
-
-        // The `Compact` trait does not support fallible encoding.
-        // Compression failure indicates a catastrophic system error like OOM/corruption.
-        // Panicking here is intentional since silently corrupting data would be worse.
-        #[allow(clippy::expect_used)]
-        let tx_bits = if zstd_bit {
-            let mut tmp = Vec::with_capacity(256);
-            if cfg!(feature = "std") {
-                reth_zstd_compressors::TRANSACTION_COMPRESSOR.with(|compressor| {
-                    let mut compressor = compressor.borrow_mut();
-                    let tx_bits = self.transaction.to_compact(&mut tmp);
-                    buf.put_slice(&compressor.compress(&tmp).expect("Failed to compress"));
-                    tx_bits as u8
-                })
-            } else {
-                let mut compressor = reth_zstd_compressors::create_tx_compressor();
-                let tx_bits = self.transaction.to_compact(&mut tmp);
-                buf.put_slice(
-                    &compressor
-                        .compress(&tmp)
-                        .expect("zstd compression with static dictionary should never fail"),
-                );
-                tx_bits as u8
-            }
-        } else {
-            self.transaction.to_compact(buf) as u8
-        };
-
-        debug_assert!(
-            start < buf.as_mut().len(),
-            "buffer invariant violated: start index {start} >= buffer length {}",
-            buf.as_mut().len()
-        );
-
-        // Replace bitflags with the actual values
-        // SAFETY: debug_assert above verifies start < len, and we reserved space at line 583
-        #[allow(clippy::indexing_slicing)]
-        {
-            buf.as_mut()[start] = sig_bit | (tx_bits << 1) | ((zstd_bit as u8) << 3);
-        }
-
-        buf.as_mut().len() - start
-    }
-
-    // `_len` is intentionally unused: the encoding is self-describing — the leading bitflags byte
-    // carries the tx type, signature presence, and zstd bit, and each field decodes itself from
-    // there, so the total byte length is never needed. This matches upstream reth's
-    // `TransactionSigned::from_compact`, which likewise ignores the `len`/identifier arg rather
-    // than treating it as a byte length.
-    fn from_compact(mut buf: &[u8], _len: usize) -> (Self, &[u8]) {
-        use bytes::Buf;
-
-        // The first byte uses 4 bits as flags: IsCompressed[1], TxType[2], Signature[1]
-        let bitflags = buf.get_u8() as usize;
-
-        let sig_bit = bitflags & 1;
-        let (signature, buf) = SeismicSignature::from_compact(buf, sig_bit);
-        let (transaction, buf) = Self::compact_body(buf, bitflags);
-
-        assert!(Self::is_storable(&transaction, &signature), "unsupported stored transaction");
-        (Self { signature, transaction, hash: Default::default() }, buf)
-    }
-
-    /// Fallible decode for DB and static-file rows. A malformed signature (unknown scheme tag,
-    /// truncation, wrong length prefix) or a signature the transaction type cannot carry returns
-    /// `None` without panicking. Only the transaction body still goes through the panicking
-    /// upstream decoders, so the unwind boundary is kept around that part alone.
-    #[cfg(feature = "std")]
-    fn try_from_compact(buf: &[u8], _len: usize) -> Option<(Self, &[u8])> {
-        let (&bitflags, buf) = buf.split_first()?;
-        let bitflags = bitflags as usize;
-
-        let (signature, buf) = SeismicSignature::try_from_compact(buf, bitflags & 1)?;
-        let (transaction, buf) =
-            std::panic::catch_unwind(|| Self::compact_body(buf, bitflags)).ok()?;
-
-        Self::is_storable(&transaction, &signature)
-            .then(|| (Self { signature, transaction, hash: Default::default() }, buf))
+impl reth_codecs::CompactEncode for SeismicTransactionSigned {
+    fn encode_compact<B: bytes::BufMut + AsMut<[u8]>>(&self, buf: &mut B) -> usize {
+        reth_codecs::alloy::transaction::encode_seismic_transaction(
+            &self.transaction,
+            &self.signature,
+            buf,
+        )
     }
 }
 
-#[cfg(feature = "reth-codec")]
+#[cfg(all(feature = "reth-codec", feature = "std"))]
 impl SeismicTransactionSigned {
-    /// Decodes the transaction body that follows the signature in a compact row. `bitflags` is
-    /// the row's leading flags byte.
-    fn compact_body(buf: &[u8], bitflags: usize) -> (SeismicTypedTransaction, &[u8]) {
-        let zstd_bit = bitflags >> 3;
-        // zstd path: the tx body is decoded from a *separate* decompressed buffer, so we can't
-        // cheaply tell how many bytes of the original (compressed) `buf` the frame occupied. We
-        // therefore return `buf` un-advanced (as if nothing was consumed). This matches upstream
-        // reth's `TransactionSigned`/`OpTypedTransaction` Compact impls, and is sound because a
-        // compressed tx is always the terminal field of its enclosing record, so the returned
-        // remainder is never read.
-        if zstd_bit != 0 {
-            if cfg!(feature = "std") {
-                reth_zstd_compressors::TRANSACTION_DECOMPRESSOR.with(|decompressor| {
-                    let mut decompressor = decompressor.borrow_mut();
-
-                    // TODO: enforce that zstd is only present at a "top" level type
-                    let transaction_type = (bitflags & 0b110) >> 1;
-                    let (transaction, _) = SeismicTypedTransaction::from_compact(
-                        decompressor.decompress(buf),
-                        transaction_type,
-                    );
-
-                    (transaction, buf)
-                })
-            } else {
-                let mut decompressor = reth_zstd_compressors::create_tx_decompressor();
-                let transaction_type = (bitflags & 0b110) >> 1;
-                let (transaction, _) = SeismicTypedTransaction::from_compact(
-                    decompressor.decompress(buf),
-                    transaction_type,
-                );
-
-                (transaction, buf)
-            }
-        } else {
-            let transaction_type = bitflags >> 1;
-            SeismicTypedTransaction::from_compact(buf, transaction_type)
+    /// Reject corrupt rows and read-only requests before constructing a stored transaction.
+    pub fn try_from_compact(buf: &[u8], _len: usize) -> Option<(Self, &[u8])> {
+        let (transaction, signature, tail) =
+            reth_codecs::alloy::transaction::decode_seismic_transaction(buf)?;
+        if matches!(&transaction, SeismicTypedTransaction::Seismic(tx) if tx.seismic_elements.signed_read)
+        {
+            return None
         }
-    }
-
-    /// Whether a stored row may pair `transaction` with `signature`: the scheme must be
-    /// admissible for the transaction type, and signed reads are never stored.
-    fn is_storable(transaction: &SeismicTypedTransaction, signature: &SeismicSignature) -> bool {
-        seismic_alloy_consensus::supports_signature(transaction, signature) &&
-            !matches!(transaction, SeismicTypedTransaction::Seismic(tx) if tx.seismic_elements.signed_read)
+        Some((Self { transaction, signature, hash: Default::default() }, tail))
     }
 }
 
@@ -771,7 +650,7 @@ mod tests {
     use alloy_primitives::{aliases::U96, hex, Signature, U256};
     use proptest::proptest;
     use proptest_arbitrary_interop::arb;
-    use reth_codecs::Compact;
+    use reth_codecs::{alloy::transaction::SeismicCompact, CompactEncode};
     use seismic_revm::transaction::abstraction::SeismicTxTr;
 
     #[test]
@@ -960,11 +839,13 @@ mod tests {
                     let envelope = SeismicTxEnvelope::try_from(signed.clone()).unwrap();
                     assert_eq!(SeismicTransactionSigned::from(envelope.clone()), signed);
                     let mut compact = Vec::new();
-                    let len = signed.to_compact(&mut compact);
-                    let (decoded, _) = SeismicTransactionSigned::from_compact(&compact, len);
+                    let len = signed.encode_compact(&mut compact);
+                    let (decoded, _) =
+                        SeismicTransactionSigned::try_from_compact(&compact, len).unwrap();
                     assert_eq!(decoded, signed);
                     assert_eq!(*decoded.tx_hash(), expected_hash);
-                    let (decoded_envelope, _) = SeismicTxEnvelope::from_compact(&compact, len);
+                    let (decoded_envelope, _) =
+                        SeismicTxEnvelope::try_from_compact(&compact, len).unwrap();
                     assert_eq!(decoded_envelope, envelope);
                     let raw = signed.encoded_2718();
                     let decoded =
@@ -1029,7 +910,7 @@ mod tests {
         #[test]
         fn test_roundtrip_compact_encode_envelope(reth_tx in arb::<SeismicTransactionSigned>()) {
             let mut expected_buf = Vec::<u8>::new();
-            let expected_len = reth_tx.to_compact(&mut expected_buf);
+            let expected_len = reth_tx.encode_compact(&mut expected_buf);
 
             let mut actual_but  = Vec::<u8>::new();
             let alloy_tx = SeismicTxEnvelope::<TxEip4844>::try_from(reth_tx).unwrap();
@@ -1042,9 +923,9 @@ mod tests {
         #[test]
         fn test_roundtrip_compact_decode_envelope(reth_tx in arb::<SeismicTransactionSigned>()) {
             let mut buf = Vec::<u8>::new();
-            let len = reth_tx.to_compact(&mut buf);
+            let len = reth_tx.encode_compact(&mut buf);
 
-            let (actual_tx, _) = SeismicTxEnvelope::<TxEip4844>::from_compact(&buf, len);
+            let (actual_tx, _) = SeismicTxEnvelope::<TxEip4844>::try_from_compact(&buf, len).unwrap();
             let expected_tx = SeismicTxEnvelope::<TxEip4844>::try_from(reth_tx).unwrap();
 
             assert_eq!(actual_tx, expected_tx);

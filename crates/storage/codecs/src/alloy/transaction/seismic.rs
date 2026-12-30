@@ -1,5 +1,8 @@
 //! Compact implementation for [`AlloyTxSeismic`]
 
+#[cfg(feature = "std")]
+use super::seismic_signature::get_length_prefixed;
+use super::seismic_signature::put_length_prefixed;
 use crate::{
     txtype::{
         COMPACT_EXTENDED_IDENTIFIER_FLAG, COMPACT_IDENTIFIER_EIP1559, COMPACT_IDENTIFIER_EIP2930,
@@ -7,93 +10,47 @@ use crate::{
     },
     Compact,
 };
-use alloy_consensus::{
-    transaction::{TxEip1559, TxEip2930, TxEip7702, TxLegacy},
-    Signed, TxEip4844,
-};
-use alloy_eips::{
-    eip2718::{EIP4844_TX_TYPE_ID, EIP7702_TX_TYPE_ID},
-    eip7702::SignedAuthorization,
-};
-use alloy_primitives::{aliases::U96, Bytes, ChainId, TxKind, U256};
+use alloc::vec::Vec;
+use alloy_consensus::Transaction;
+#[cfg(feature = "std")]
+use alloy_consensus::TxEip4844;
+use alloy_eips::eip2718::{EIP4844_TX_TYPE_ID, EIP7702_TX_TYPE_ID};
+#[cfg(feature = "std")]
+use alloy_eips::eip7702::SignedAuthorization;
+#[cfg(feature = "std")]
+use alloy_primitives::{aliases::U96, Bytes, TxKind, U256};
 use bytes::{BufMut, BytesMut};
 use seismic_alloy_consensus::{
     transaction::TxSeismicElements, GasPayment, SeismicSignature, SeismicSigned, SeismicTxEnvelope,
     SeismicTxType, SeismicTypedTransaction, TxSeismic as AlloyTxSeismic, SEISMIC_TX_TYPE_ID,
 };
 
-use super::{
-    ethereum::{CompactEnvelope, Envelope, FromTxCompact, ToTxCompact},
-    seismic_signature::{get_length_prefixed, put_length_prefixed},
-};
+/// Seismic rows must be able to reject corrupt data. The upstream `Compact`
+/// decoder cannot report errors, so only its encoding is shared.
+pub trait SeismicCompact: Sized {
+    /// Writes the existing compact layout and returns its length or identifier.
+    fn to_compact<B: BufMut + AsMut<[u8]>>(&self, buf: &mut B) -> usize;
 
-/// Seismic transaction.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Compact)]
-#[reth_codecs(crate = "crate")]
-#[cfg_attr(
-    any(test, feature = "test-utils"),
-    derive(arbitrary::Arbitrary, serde::Serialize, serde::Deserialize),
-    crate::add_arbitrary_tests(crate, compact)
-)]
-#[cfg_attr(feature = "test-utils", allow(unreachable_pub), visibility::make(pub))]
-pub(crate) struct TxSeismic {
-    /// Added as EIP-155: Simple replay attack protection
-    chain_id: ChainId,
-    /// A scalar value equal to the number of transactions sent by the sender; formally Tn.
-    nonce: u64,
-    /// A scalar value equal to the number of
-    /// Wei to be paid per unit of gas for all computation
-    /// costs incurred as a result of the execution of this transaction; formally Tp.
-    ///
-    /// As ethereum circulation is around 120mil eth as of 2022 that is around
-    /// 120000000000000000000000000 wei we are safe to use u128 as its max number is:
-    /// 340282366920938463463374607431768211455
-    gas_price: u128,
-    /// A scalar value equal to the maximum
-    /// amount of gas that should be used in executing
-    /// this transaction. This is paid up-front, before any
-    /// computation is done and may not be increased
-    /// later; formally Tg.
-    gas_limit: u64,
-    /// Mandatory authenticated payment choice; there is no legacy-layout decoder.
-    gas_payment: GasPayment,
-    /// The 160-bit address of the message call’s recipient or, for a contract creation
-    /// transaction, ∅, used here to denote the only member of B0 ; formally Tt.
-    to: TxKind,
-    /// A scalar value equal to the number of Wei to
-    /// be transferred to the message call’s recipient or,
-    /// in the case of contract creation, as an endowment
-    /// to the newly created account; formally Tv.
-    value: U256,
-    /// seismic elements
-    seismic_elements: TxSeismicElements,
-    /// Optional list of EIP-7702 authorization tuples
-    authorization_list: Vec<SignedAuthorization>,
-    /// Input has two uses depending if transaction is Create or Call (if `to` field is None or
-    /// Some). pub init: An unlimited size byte array specifying the
-    /// EVM-code for the account initialisation procedure CREATE,
-    /// data: An unlimited size byte array specifying the
-    /// input data of the message call, formally Td.
-    input: Bytes,
+    /// Returns the decoded value and unconsumed bytes, or `None` for corruption.
+    #[cfg(feature = "std")]
+    fn try_from_compact(buf: &[u8], len: usize) -> Option<(Self, &[u8])>;
 }
 
 /// Store the selector using the same canonical, self-describing RLP as the wire.
-impl Compact for GasPayment {
+impl SeismicCompact for GasPayment {
     fn to_compact<B: bytes::BufMut + AsMut<[u8]>>(&self, buf: &mut B) -> usize {
         alloy_rlp::Encodable::encode(self, buf);
         alloy_rlp::Encodable::length(self)
     }
 
-    #[allow(clippy::expect_used)] // Compact corruption is fatal, matching the surrounding storage
-                                  // codecs.
-    fn from_compact(mut buf: &[u8], _len: usize) -> (Self, &[u8]) {
-        let selector =
-            alloy_rlp::Decodable::decode(&mut buf).expect("invalid gas-payment compact storage");
-        (selector, buf)
+    #[cfg(feature = "std")]
+    fn try_from_compact(mut buf: &[u8], _len: usize) -> Option<(Self, &[u8])> {
+        let selector = alloy_rlp::Decodable::decode(&mut buf).ok()?;
+        Some((selector, buf))
     }
 }
 
-impl Compact for TxSeismicElements {
+impl SeismicCompact for TxSeismicElements {
     fn to_compact<B>(&self, buf: &mut B) -> usize
     where
         B: bytes::BufMut + AsMut<[u8]>,
@@ -131,88 +88,142 @@ impl Compact for TxSeismicElements {
         len
     }
 
-    // `_len` is intentionally unused: the encoding is self-describing — every variable-size field
-    // (`encapsulated_key`, `encryption_nonce`, `expires_at_block`) carries its own length prefix
-    // from `to_compact` and the rest are fixed-size, so the total byte length is never needed.
-    // This mirrors reth's `Compact` convention, where the `len`/identifier arg is not always a
-    // byte length (e.g. `Signature` repurposes it as a y-parity flag; see
-    // crates/storage/codecs/src/alloy/signature.rs).
-    #[allow(clippy::indexing_slicing, clippy::unwrap_used)]
-    fn from_compact(mut buf: &[u8], _len: usize) -> (Self, &[u8]) {
-        // Codec format is fixed by to_compact; malformed data indicates corruption and should panic
-        // 1. encapsulated_key (variable size: read length then data)
-        let encapsulated_key = get_length_prefixed(&mut buf, Self::ENCAPSULATED_KEY_LEN)
-            .expect("invalid compact encapsulated key");
-
-        // 2. encryption_nonce (variable size: read length then data)
-        let (nonce_len, buf) = (buf[0], &buf[1..]);
-        let (encryption_nonce, buf) = U96::from_compact(buf, nonce_len as usize);
-
-        // 3. message_version (fixed size: 1 byte)
-        let (message_version, buf) = (buf[0], &buf[1..]);
-
-        // 4. recent_block_hash (fixed size: 32 bytes)
-        let (recent_block_hash, buf) = alloy_primitives::B256::from_compact(buf, 32);
-
-        // 5. expires_at_block (variable size: read length then data)
-        let (expires_len, buf) = (buf[0], &buf[1..]);
-        let (expires_at_block, buf) = u64::from_compact(buf, expires_len as usize);
-
-        // 6. signed_read (fixed size: 1 byte)
-        let (signed_read, buf) = (buf[0] != 0, &buf[1..]);
-
-        (
+    #[cfg(feature = "std")]
+    fn try_from_compact(mut buf: &[u8], _len: usize) -> Option<(Self, &[u8])> {
+        let encapsulated_key = get_length_prefixed(&mut buf, Self::ENCAPSULATED_KEY_LEN)?;
+        let (&nonce_len, buf) = buf.split_first()?;
+        let (nonce, buf) = buf.split_at_checked(nonce_len.into())?;
+        let encryption_nonce = U96::try_from_be_slice(nonce)?;
+        let (&message_version, buf) = buf.split_first()?;
+        let (hash, buf) = buf.split_first_chunk::<32>()?;
+        let recent_block_hash = (*hash).into();
+        let (&expires_len, buf) = buf.split_first()?;
+        let (expires_at_block, buf) = read_number::<8>(buf, expires_len)?;
+        let (&signed_read, buf) = buf.split_first()?;
+        if signed_read > 1 {
+            return None
+        }
+        Some((
             Self {
                 encapsulated_key,
                 encryption_nonce,
                 message_version,
                 recent_block_hash,
-                expires_at_block,
-                signed_read,
+                expires_at_block: u64::from_be_bytes(expires_at_block),
+                signed_read: signed_read == 1,
             },
             buf,
-        )
+        ))
     }
 }
 
-impl Compact for AlloyTxSeismic {
-    fn to_compact<B>(&self, buf: &mut B) -> usize
-    where
-        B: bytes::BufMut + AsMut<[u8]>,
-    {
-        let tx = TxSeismic {
-            chain_id: self.chain_id,
-            nonce: self.nonce,
-            gas_price: self.gas_price,
-            gas_limit: self.gas_limit,
-            gas_payment: self.gas_payment,
-            to: self.to,
-            value: self.value,
-            seismic_elements: self.seismic_elements.clone(),
-            input: self.input.clone(),
-            authorization_list: self.authorization_list.clone(),
-        };
+// The bitfield macro emits public accessors even on a private type.
+#[allow(unreachable_pub)]
+mod header {
+    use modular_bitfield::prelude::*;
 
-        tx.to_compact(buf)
+    // Same bit widths and field order as the original derived TxSeismic codec.
+    // Keep the header explicit so invalid widths fail before slicing the row.
+    #[bitfield]
+    #[derive(Clone, Copy)]
+    pub(super) struct TxSeismicFlags {
+        pub(super) chain_id: B4,
+        pub(super) nonce: B4,
+        pub(super) gas_price: B5,
+        pub(super) gas_limit: B4,
+        pub(super) to: B1,
+        pub(super) value: B6,
+    }
+}
+use header::TxSeismicFlags;
+
+#[cfg(feature = "std")]
+fn read_number<const N: usize>(buf: &[u8], len: u8) -> Option<([u8; N], &[u8])> {
+    let len = usize::from(len);
+    let mut value = [0; N];
+    let (bytes, rest) = buf.split_at_checked(len)?;
+    value.get_mut(N.checked_sub(len)?..)?.copy_from_slice(bytes);
+    Some((value, rest))
+}
+
+#[cfg(feature = "std")]
+fn read_len(buf: &mut &[u8]) -> Option<usize> {
+    let mut value = 0usize;
+    for shift in (0..usize::BITS).step_by(7) {
+        let (&byte, rest) = buf.split_first()?;
+        *buf = rest;
+        let part = usize::from(byte & 0x7f);
+        if part > usize::MAX >> shift {
+            return None
+        }
+        value |= part << shift;
+        if byte < 128 {
+            return Some(value)
+        }
+    }
+    None
+}
+
+impl SeismicCompact for AlloyTxSeismic {
+    fn to_compact<B: BufMut + AsMut<[u8]>>(&self, buf: &mut B) -> usize {
+        let mut data = Vec::new();
+        let mut flags = TxSeismicFlags::new();
+        flags.set_chain_id(self.chain_id.to_compact(&mut data) as u8);
+        flags.set_nonce(self.nonce.to_compact(&mut data) as u8);
+        flags.set_gas_price(self.gas_price.to_compact(&mut data) as u8);
+        flags.set_gas_limit(self.gas_limit.to_compact(&mut data) as u8);
+        self.gas_payment.to_compact(&mut data);
+        flags.set_to(self.to.to_compact(&mut data) as u8);
+        flags.set_value(self.value.to_compact(&mut data) as u8);
+        self.seismic_elements.to_compact(&mut data);
+        self.authorization_list.to_compact(&mut data);
+        buf.put_slice(&flags.into_bytes());
+        buf.put_slice(&data);
+        buf.put_slice(&self.input);
+        3 + data.len() + self.input.len()
     }
 
-    fn from_compact(buf: &[u8], len: usize) -> (Self, &[u8]) {
-        let (tx, buf) = TxSeismic::from_compact(buf, len);
-
-        let alloy_tx = Self {
-            chain_id: tx.chain_id,
-            nonce: tx.nonce,
-            gas_price: tx.gas_price,
-            gas_limit: tx.gas_limit,
-            gas_payment: tx.gas_payment,
-            to: tx.to,
-            value: tx.value,
-            seismic_elements: tx.seismic_elements,
-            input: tx.input,
-            authorization_list: tx.authorization_list,
+    #[cfg(feature = "std")]
+    fn try_from_compact(buf: &[u8], _len: usize) -> Option<(Self, &[u8])> {
+        let (raw, buf) = buf.split_first_chunk::<3>()?;
+        let flags = TxSeismicFlags::from_bytes(*raw);
+        let (chain_id, buf) = read_number(buf, flags.chain_id())?;
+        let (nonce, buf) = read_number(buf, flags.nonce())?;
+        let (gas_price, buf) = read_number(buf, flags.gas_price())?;
+        let (gas_limit, buf) = read_number(buf, flags.gas_limit())?;
+        let (gas_payment, buf) = GasPayment::try_from_compact(buf, 0)?;
+        let (to, buf) = if flags.to() == 0 {
+            (TxKind::Create, buf)
+        } else {
+            let (address, buf) = buf.split_first_chunk::<20>()?;
+            (TxKind::Call((*address).into()), buf)
         };
-
-        (alloy_tx, buf)
+        let (value, buf) = read_number::<32>(buf, flags.value())?;
+        let (seismic_elements, mut buf) = TxSeismicElements::try_from_compact(buf, 0)?;
+        let count = read_len(&mut buf)?;
+        let mut authorization_list = Vec::new();
+        for _ in 0..count {
+            let len = read_len(&mut buf)?;
+            let (entry, tail) = buf.split_at_checked(len)?;
+            let (auth, _) = SignedAuthorization::try_from_compact(entry, len)?;
+            authorization_list.push(auth);
+            buf = tail;
+        }
+        Some((
+            Self {
+                chain_id: u64::from_be_bytes(chain_id),
+                nonce: u64::from_be_bytes(nonce),
+                gas_price: u128::from_be_bytes(gas_price),
+                gas_limit: u64::from_be_bytes(gas_limit),
+                gas_payment,
+                to,
+                value: U256::from_be_bytes(value),
+                seismic_elements,
+                authorization_list,
+                input: Bytes::copy_from_slice(buf),
+            },
+            &[],
+        ))
     }
 }
 
@@ -261,9 +272,29 @@ impl Compact for SeismicTxType {
             buf,
         )
     }
+
+    #[cfg(feature = "std")]
+    fn try_from_compact(buf: &[u8], identifier: usize) -> Option<(Self, &[u8])> {
+        match identifier {
+            COMPACT_IDENTIFIER_LEGACY => Some((Self::Legacy, buf)),
+            COMPACT_IDENTIFIER_EIP2930 => Some((Self::Eip2930, buf)),
+            COMPACT_IDENTIFIER_EIP1559 => Some((Self::Eip1559, buf)),
+            COMPACT_EXTENDED_IDENTIFIER_FLAG => {
+                let (&tag, rest) = buf.split_first()?;
+                let ty = match tag {
+                    EIP4844_TX_TYPE_ID => Self::Eip4844,
+                    EIP7702_TX_TYPE_ID => Self::Eip7702,
+                    SEISMIC_TX_TYPE_ID => Self::Seismic,
+                    _ => return None,
+                };
+                Some((ty, rest))
+            }
+            _ => None,
+        }
+    }
 }
 
-impl Compact for SeismicTypedTransaction {
+impl SeismicCompact for SeismicTypedTransaction {
     fn to_compact<B>(&self, out: &mut B) -> usize
     where
         B: bytes::BufMut + AsMut<[u8]>,
@@ -280,128 +311,107 @@ impl Compact for SeismicTypedTransaction {
         identifier
     }
 
-    fn from_compact(buf: &[u8], identifier: usize) -> (Self, &[u8]) {
-        let (tx_type, buf) = SeismicTxType::from_compact(buf, identifier);
+    #[cfg(feature = "std")]
+    fn try_from_compact(buf: &[u8], identifier: usize) -> Option<(Self, &[u8])> {
+        let (tx_type, buf) = SeismicTxType::try_from_compact(buf, identifier)?;
         match tx_type {
             SeismicTxType::Legacy => {
-                let (tx, buf) = Compact::from_compact(buf, buf.len());
-                (Self::Legacy(tx), buf)
+                let (tx, rest) = Compact::try_from_compact(buf, buf.len())?;
+                Some((Self::Legacy(tx), rest))
             }
             SeismicTxType::Eip2930 => {
-                let (tx, buf) = Compact::from_compact(buf, buf.len());
-                (Self::Eip2930(tx), buf)
+                let (tx, rest) = Compact::try_from_compact(buf, buf.len())?;
+                Some((Self::Eip2930(tx), rest))
             }
             SeismicTxType::Eip1559 => {
-                let (tx, buf) = Compact::from_compact(buf, buf.len());
-                (Self::Eip1559(tx), buf)
+                let (tx, rest) = Compact::try_from_compact(buf, buf.len())?;
+                Some((Self::Eip1559(tx), rest))
             }
             SeismicTxType::Eip4844 => {
-                let (tx, buf): (TxEip4844, _) = Compact::from_compact(buf, buf.len());
-                (Self::Eip4844(tx), buf)
+                let (tx, rest) = TxEip4844::try_from_compact(buf, buf.len())?;
+                Some((Self::Eip4844(tx), rest))
             }
             SeismicTxType::Eip7702 => {
-                let (tx, buf) = Compact::from_compact(buf, buf.len());
-                (Self::Eip7702(tx), buf)
+                let (tx, rest) = Compact::try_from_compact(buf, buf.len())?;
+                Some((Self::Eip7702(tx), rest))
             }
             SeismicTxType::Seismic => {
-                let (tx, buf) = Compact::from_compact(buf, buf.len());
-                (Self::Seismic(tx), buf)
+                let (tx, rest) = AlloyTxSeismic::try_from_compact(buf, buf.len())?;
+                Some((Self::Seismic(tx), rest))
             }
         }
     }
 }
 
-impl ToTxCompact for SeismicTxEnvelope {
-    fn to_tx_compact(&self, buf: &mut (impl BufMut + AsMut<[u8]>)) {
-        match self {
-            Self::Legacy(tx) => tx.tx().to_compact(buf),
-            Self::Eip2930(tx) => tx.tx().to_compact(buf),
-            Self::Eip1559(tx) => tx.tx().to_compact(buf),
-            Self::Eip4844(tx) => tx.tx().to_compact(buf),
-            Self::Eip7702(tx) => tx.tx().to_compact(buf),
-            Self::Seismic(tx) => tx.tx().to_compact(buf),
-        };
-    }
-}
-
-impl FromTxCompact for SeismicTxEnvelope {
-    type TxType = SeismicTxType;
-    type Signature = SeismicSignature;
-
-    fn from_tx_compact(
-        buf: &[u8],
-        tx_type: SeismicTxType,
-        signature: SeismicSignature,
-    ) -> (Self, &[u8]) {
-        match tx_type {
-            SeismicTxType::Legacy => {
-                let sig = *signature.as_ecdsa().expect("legacy tx requires ECDSA signature");
-                let (tx, buf) = TxLegacy::from_compact(buf, buf.len());
-                let tx = Signed::new_unhashed(tx, sig);
-                (Self::Legacy(tx), buf)
-            }
-            SeismicTxType::Eip2930 => {
-                let (tx, buf) = TxEip2930::from_compact(buf, buf.len());
-                let tx = SeismicSigned::new_unhashed(tx, signature);
-                (Self::Eip2930(tx), buf)
-            }
-            SeismicTxType::Eip1559 => {
-                let (tx, buf) = TxEip1559::from_compact(buf, buf.len());
-                let tx = SeismicSigned::new_unhashed(tx, signature);
-                (Self::Eip1559(tx), buf)
-            }
-            SeismicTxType::Eip4844 => {
-                let sig = *signature.as_ecdsa().expect("EIP-4844 tx requires ECDSA signature");
-                let (tx, buf) = TxEip4844::from_compact(buf, buf.len());
-                let tx = Signed::new_unhashed(tx, sig);
-                (Self::Eip4844(tx), buf)
-            }
-            SeismicTxType::Eip7702 => {
-                let sig = *signature.as_ecdsa().expect("EIP-7702 tx requires ECDSA signature");
-                let (tx, buf) = TxEip7702::from_compact(buf, buf.len());
-                let tx = Signed::new_unhashed(tx, sig);
-                (Self::Eip7702(tx), buf)
-            }
-            SeismicTxType::Seismic => {
-                let (tx, buf) = AlloyTxSeismic::from_compact(buf, buf.len());
-                let tx = SeismicSigned::new_unhashed(tx, signature);
-                (Self::Seismic(tx), buf)
-            }
+/// Encode the signature and body together so the flags are written only once.
+/// If compression fails the uncompressed representation is always valid.
+pub fn encode_seismic_transaction<B: BufMut + AsMut<[u8]>>(
+    tx: &SeismicTypedTransaction,
+    sig: &SeismicSignature,
+    buf: &mut B,
+) -> usize {
+    let mut body = Vec::new();
+    let ty = tx.to_compact(&mut body);
+    let compressed = if tx.input().len() >= 32 {
+        #[cfg(feature = "std")]
+        {
+            reth_zstd_compressors::TRANSACTION_COMPRESSOR
+                .try_with(|c| c.try_borrow_mut().ok()?.compress(&body).ok())
+                .ok()
+                .flatten()
         }
-    }
-}
-
-impl Envelope for SeismicTxEnvelope {
-    fn signature(&self) -> alloc::borrow::Cow<'_, SeismicSignature> {
-        match self {
-            Self::Legacy(tx) => alloc::borrow::Cow::Owned(SeismicSignature::Ecdsa(*tx.signature())),
-            Self::Eip2930(tx) => alloc::borrow::Cow::Borrowed(tx.signature()),
-            Self::Eip1559(tx) => alloc::borrow::Cow::Borrowed(tx.signature()),
-            Self::Eip4844(tx) => {
-                alloc::borrow::Cow::Owned(SeismicSignature::Ecdsa(*tx.signature()))
-            }
-            Self::Eip7702(tx) => {
-                alloc::borrow::Cow::Owned(SeismicSignature::Ecdsa(*tx.signature()))
-            }
-            Self::Seismic(tx) => alloc::borrow::Cow::Borrowed(tx.signature()),
+        #[cfg(not(feature = "std"))]
+        {
+            reth_zstd_compressors::create_tx_compressor().compress(&body).ok()
         }
-    }
-
-    fn tx_type(&self) -> Self::TxType {
-        Self::tx_type(self)
-    }
+    } else {
+        None
+    };
+    let body = compressed.as_deref().unwrap_or(&body);
+    let start = buf.as_mut().len();
+    let parity = usize::from(matches!(sig, SeismicSignature::Ecdsa(s) if s.v()));
+    buf.put_u8((parity | (ty << 1) | (usize::from(compressed.is_some()) << 3)) as u8);
+    sig.to_compact(buf);
+    buf.put_slice(body);
+    buf.as_mut().len().saturating_sub(start)
 }
 
-impl Compact for SeismicTxEnvelope {
-    fn to_compact<B>(&self, buf: &mut B) -> usize
-    where
-        B: BufMut + AsMut<[u8]>,
-    {
-        CompactEnvelope::to_compact(self, buf)
+/// Decode a transaction without constructing a disallowed type/signature pair.
+#[cfg(feature = "std")]
+pub fn decode_seismic_transaction(
+    buf: &[u8],
+) -> Option<(SeismicTypedTransaction, SeismicSignature, &[u8])> {
+    let (&flags, buf) = buf.split_first()?;
+    let (signature, buf) = SeismicSignature::try_from_compact(buf, usize::from(flags & 1))?;
+    let ty = usize::from(flags >> 1);
+    let (tx, tail) = if flags & 8 == 0 {
+        SeismicTypedTransaction::try_from_compact(buf, ty)?
+    } else {
+        // The upstream zstd decoder can unwind on a corrupt frame.
+        let tx = std::panic::catch_unwind(|| {
+            reth_zstd_compressors::TRANSACTION_DECOMPRESSOR.with(|d| {
+                let mut d = d.try_borrow_mut().ok()?;
+                let (tx, _) = SeismicTypedTransaction::try_from_compact(d.decompress(buf), ty & 3)?;
+                Some(tx)
+            })
+        })
+        .ok()??;
+        (tx, buf)
+    };
+    seismic_alloy_consensus::supports_signature(&tx, &signature).then_some((tx, signature, tail))
+}
+
+impl SeismicCompact for SeismicTxEnvelope {
+    fn to_compact<B: BufMut + AsMut<[u8]>>(&self, buf: &mut B) -> usize {
+        let signed = SeismicSigned::<SeismicTypedTransaction>::from(self.clone());
+        encode_seismic_transaction(signed.tx(), signed.signature(), buf)
     }
 
-    fn from_compact(buf: &[u8], len: usize) -> (Self, &[u8]) {
-        CompactEnvelope::from_compact(buf, len)
+    #[cfg(feature = "std")]
+    fn try_from_compact(buf: &[u8], _len: usize) -> Option<(Self, &[u8])> {
+        let (tx, signature, buf) = decode_seismic_transaction(buf)?;
+        let signed = SeismicSigned::new_unhashed(tx, signature);
+        Some((Self::try_from(signed).ok()?, buf))
     }
 }
 
@@ -409,7 +419,6 @@ impl Compact for SeismicTxEnvelope {
 #[cfg(test)]
 mod seismic_typed_transaction_tests {
     use super::*;
-    use crate::Compact;
     use proptest::prelude::*;
     use proptest_arbitrary_interop::arb;
 
@@ -425,7 +434,7 @@ mod seismic_typed_transaction_tests {
 
             let mut buf = vec![];
             let len = field.to_compact(&mut buf);
-            let (decoded, _): (SeismicTypedTransaction, _) = Compact::from_compact(&buf, len);
+            let (decoded, _): (SeismicTypedTransaction, _) = SeismicTypedTransaction::try_from_compact(&buf, len).unwrap();
             assert_eq!(field, decoded, "maybe_generate_tests::compact");
         });
     }
@@ -489,7 +498,7 @@ mod tests {
         let encoded_size = tx.to_compact(&mut buf);
 
         // Decode from compact format
-        let (decoded_tx, _) = AlloyTxSeismic::from_compact(&buf, encoded_size);
+        let (decoded_tx, _) = AlloyTxSeismic::try_from_compact(&buf, encoded_size).unwrap();
 
         // Verify the roundtrip
         assert_eq!(tx.chain_id, decoded_tx.chain_id);
@@ -558,6 +567,41 @@ mod compact_remainder_tests {
     }
 
     #[test]
+    fn compact_preserves_previously_written_row() {
+        // Captured from the derived TxSeismic codec, with the repeated key elided.
+        let mut row = hex!("11210401010101c280800100000440").to_vec();
+        row.extend_from_slice(&[0xa5; TxSeismicElements::ENCAPSULATED_KEY_LEN]);
+        row.extend_from_slice(&hex!(
+            "017b0000000000000000000000000000000000000000000000000000000000000000000101000024"
+        ));
+        let tx = sample_tx(&[0x24]);
+        let mut encoded = Vec::new();
+        tx.to_compact(&mut encoded);
+        assert_eq!(encoded, row);
+        assert_eq!(AlloyTxSeismic::try_from_compact(&row, row.len()), Some((tx, &[][..])));
+    }
+
+    #[test]
+    fn compact_rejects_truncated_and_invalid_elements() {
+        let mut row = Vec::new();
+        sample_tx(&[]).seismic_elements.to_compact(&mut row);
+        for len in 0..row.len() {
+            assert!(TxSeismicElements::try_from_compact(&row[..len], len).is_none());
+        }
+        for (offset, byte) in [
+            (0, 255),
+            (4 + TxSeismicElements::ENCAPSULATED_KEY_LEN, 13),
+            (row.len() - 3, 9),
+            (row.len() - 1, 2),
+        ] {
+            let mut invalid = row.clone();
+            invalid[offset] = byte;
+            invalid.extend_from_slice(&[0; 32]);
+            assert!(TxSeismicElements::try_from_compact(&invalid, invalid.len()).is_none());
+        }
+    }
+
+    #[test]
     fn payment_selector_compact_is_canonical_and_preserves_remainder() {
         for selector in [
             GasPayment::Auto,
@@ -569,7 +613,7 @@ mod compact_remainder_tests {
             assert_eq!(buf, alloy_rlp::encode(selector));
             assert_eq!(len, buf.len());
             buf.extend_from_slice(b"remainder");
-            let (decoded, remainder) = GasPayment::from_compact(&buf, len);
+            let (decoded, remainder) = GasPayment::try_from_compact(&buf, len).unwrap();
             assert_eq!(decoded, selector);
             assert_eq!(remainder, b"remainder");
 
@@ -577,7 +621,7 @@ mod compact_remainder_tests {
             tx.gas_payment = selector;
             let mut buf = Vec::new();
             let len = tx.to_compact(&mut buf);
-            let (decoded, remainder) = AlloyTxSeismic::from_compact(&buf, len);
+            let (decoded, remainder) = AlloyTxSeismic::try_from_compact(&buf, len).unwrap();
             assert_eq!(decoded, tx);
             assert!(remainder.is_empty());
         }
@@ -598,19 +642,19 @@ mod compact_remainder_tests {
             "d602940000000000000000000000000000000000000000",
         ] {
             let buf = hex::decode(encoded).unwrap();
-            assert!(std::panic::catch_unwind(|| GasPayment::from_compact(&buf, buf.len())).is_err());
+            assert!(GasPayment::try_from_compact(&buf, buf.len()).is_none());
         }
     }
 
     proptest! {
-        // `AlloyTxSeismic::from_compact` must return the buffer advanced past the bytes it
+        // `AlloyTxSeismic::try_from_compact` must return the buffer advanced past the bytes it
         // consumed; previously it returned the un-advanced input. Asserting an empty remainder
         // is the regression guard.
         #[test]
         fn alloy_tx_seismic_consumes_buffer(tx in arb::<AlloyTxSeismic>()) {
             let mut buf = vec![];
             let len = tx.to_compact(&mut buf);
-            let (decoded, remainder) = AlloyTxSeismic::from_compact(&buf, len);
+            let (decoded, remainder) = AlloyTxSeismic::try_from_compact(&buf, len).unwrap();
             prop_assert_eq!(&tx, &decoded);
             prop_assert!(remainder.is_empty(), "left {} unconsumed bytes", remainder.len());
         }
@@ -619,7 +663,7 @@ mod compact_remainder_tests {
         fn tx_seismic_elements_consumes_buffer(elements in arb::<TxSeismicElements>()) {
             let mut buf = vec![];
             let len = elements.to_compact(&mut buf);
-            let (decoded, remainder) = TxSeismicElements::from_compact(&buf, len);
+            let (decoded, remainder) = TxSeismicElements::try_from_compact(&buf, len).unwrap();
             prop_assert_eq!(&elements, &decoded);
             prop_assert!(remainder.is_empty(), "left {} unconsumed bytes", remainder.len());
         }
@@ -627,7 +671,7 @@ mod compact_remainder_tests {
 
     // Roundtrip a Seismic envelope (both ML-DSA-65 and ECDSA) through the non-zstd path
     // (input < 32 bytes) and assert the whole buffer is consumed — exercises
-    // `AlloyTxSeismic::from_compact` via the envelope decoder.
+    // `AlloyTxSeismic::try_from_compact` via the envelope decoder.
     #[test]
     fn seismic_envelope_consumes_buffer() {
         let signatures = [
@@ -645,13 +689,11 @@ mod compact_remainder_tests {
             ] {
                 let mut tx = sample_tx(&[0x24]);
                 tx.gas_payment = gas_payment;
-                let envelope = SeismicTxEnvelope::Seismic(SeismicSigned::new_unhashed(
-                    tx,
-                    signature.clone(),
-                ));
+                let envelope =
+                    SeismicTxEnvelope::Seismic(SeismicSigned::new_unhashed(tx, signature.clone()));
                 let mut buf = BytesMut::new();
-                let len = Compact::to_compact(&envelope, &mut buf);
-                let (decoded, remainder) = <SeismicTxEnvelope as Compact>::from_compact(&buf, len);
+                let len = envelope.to_compact(&mut buf);
+                let (decoded, remainder) = SeismicTxEnvelope::try_from_compact(&buf, len).unwrap();
                 assert_eq!(envelope, decoded);
                 assert!(remainder.is_empty(), "left {} unconsumed bytes", remainder.len());
             }
