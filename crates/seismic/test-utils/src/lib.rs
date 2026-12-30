@@ -34,7 +34,7 @@ pub const SIGNING_KEY_SEED: [u8; 32] =
 
 /// Get the network public key
 pub fn get_network_public_key() -> Vec<u8> {
-    TxIoKeypair::well_known().public_key().to_vec()
+    TxIoKeypair::well_known().expect("test key or signature").public_key().to_vec()
 }
 
 /// The client's encapsulation to the network public key: the ciphertext that goes in the
@@ -49,7 +49,7 @@ pub fn get_client_encapsulation() -> (Bytes, SharedSecret) {
 
 /// Get the client's signing private key
 pub fn get_signing_private_key() -> TxSigningKey {
-    TxSignatureScheme::signing_key_from_seed(&SIGNING_KEY_SEED)
+    TxSignatureScheme::signing_key_from_seed(&SIGNING_KEY_SEED).expect("test key or signature")
 }
 
 /// The address of [`get_signing_private_key`]
@@ -125,6 +125,7 @@ pub fn get_seismic_tx(sender: Address, recent_block_hash: B256) -> TxSeismic {
 /// Sign a seismic transaction
 pub fn sign_seismic_tx(tx: &TxSeismic, signing_sk: &TxSigningKey) -> SeismicSignature {
     SeismicSignature::ml_dsa65_sign(signing_sk, &tx.signature_hash())
+        .expect("test key or signature")
 }
 
 /// signes a [`SeismicTypedTransaction`] using the provided signing key
@@ -133,6 +134,7 @@ pub fn sign_seismic_typed_tx(
     signing_sk: &TxSigningKey,
 ) -> SeismicSignature {
     SeismicSignature::ml_dsa65_sign(signing_sk, &typed_data.signature_hash())
+        .expect("test key or signature")
 }
 
 /// Get a signed seismic transaction

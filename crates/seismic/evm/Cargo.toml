@@ -52,6 +52,7 @@ tracing.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+alloy-seismic-evm = { workspace = true, features = ["dev-keys"] }
 reth-evm = { workspace = true, features = ["test-utils"] }
 reth-revm = { workspace = true, features = ["test-utils"] }
 reth-seismic-chainspec.workspace = true

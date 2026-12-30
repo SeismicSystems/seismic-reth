@@ -387,7 +387,7 @@ fn simulated_block_snapshot_executes_plaintext_signed_reads_but_live_and_replay_
     let live = SeismicEvmConfig::new(
         reth_seismic_chainspec::SEISMIC_MAINNET.clone(),
         Arc::new(reth_seismic_keys::PurposeKeyring::single_epoch(
-            alloy_seismic_evm::PurposeKeys::well_known(),
+            alloy_seismic_evm::PurposeKeys::well_known().expect("test key or signature"),
         )),
     );
     for (simulation, signed_read, expires, expected) in [
