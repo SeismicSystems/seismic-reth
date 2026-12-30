@@ -5,7 +5,7 @@ use crate::providers::static_file::metrics::StaticFileProviderOperation;
 use alloy_consensus::BlockHeader;
 use alloy_primitives::{BlockHash, BlockNumber, TxNumber, U256};
 use parking_lot::{lock_api::RwLockWriteGuard, RawRwLock, RwLock};
-use reth_codecs::Compact;
+use reth_codecs::{Compact, CompactEncode};
 use reth_db_api::models::CompactU256;
 use reth_nippy_jar::{NippyJar, NippyJarError, NippyJarWriter};
 use reth_node_types::NodePrimitives;
@@ -472,9 +472,9 @@ impl<N: NodePrimitives> StaticFileProviderRW<N> {
     }
 
     /// Appends column to static file.
-    fn append_column<T: Compact>(&mut self, column: T) -> ProviderResult<()> {
+    fn append_column<T: CompactEncode>(&mut self, column: &T) -> ProviderResult<()> {
         self.buf.clear();
-        column.to_compact(&mut self.buf);
+        column.encode_compact(&mut self.buf);
 
         self.writer.append_column(Some(Ok(&self.buf))).map_err(ProviderError::other)?;
         Ok(())
@@ -483,10 +483,10 @@ impl<N: NodePrimitives> StaticFileProviderRW<N> {
     /// Appends to tx number-based static file.
     ///
     /// Returns the current [`TxNumber`] as seen in the static file.
-    fn append_with_tx_number<V: Compact>(
+    fn append_with_tx_number<V: CompactEncode>(
         &mut self,
         tx_num: TxNumber,
-        value: V,
+        value: &V,
     ) -> ProviderResult<()> {
         if let Some(range) = self.writer.user_header().tx_range() {
             let next_tx = range.end() + 1;
@@ -530,8 +530,8 @@ impl<N: NodePrimitives> StaticFileProviderRW<N> {
         self.increment_block(header.number())?;
 
         self.append_column(header)?;
-        self.append_column(CompactU256::from(total_difficulty))?;
-        self.append_column(hash)?;
+        self.append_column(&CompactU256::from(total_difficulty))?;
+        self.append_column(&hash)?;
 
         if let Some(metrics) = &self.metrics {
             metrics.record_segment_operation(
@@ -552,7 +552,7 @@ impl<N: NodePrimitives> StaticFileProviderRW<N> {
     /// Returns the current [`TxNumber`] as seen in the static file.
     pub fn append_transaction(&mut self, tx_num: TxNumber, tx: &N::SignedTx) -> ProviderResult<()>
     where
-        N::SignedTx: Compact,
+        N::SignedTx: CompactEncode,
     {
         let start = Instant::now();
         self.ensure_no_queued_prune()?;

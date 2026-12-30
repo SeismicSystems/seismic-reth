@@ -1,6 +1,7 @@
 //! Compact codec for [`PqSignature`] and dual-scheme [`SeismicSignature`], plus length-prefixed
 //! byte helpers shared with [`super::seismic`].
 
+use super::SeismicCompact;
 use crate::Compact;
 use alloy_primitives::{Bytes, Signature};
 use seismic_alloy_consensus::{PqSignature, SeismicSignature};
@@ -35,7 +36,7 @@ fn read_pq_signature(mut buf: &[u8]) -> Option<(PqSignature, &[u8])> {
 
 /// The public key and the signature, each behind its length. The `Compact` flag bit that an ECDSA
 /// signature uses for its parity is unused.
-impl Compact for PqSignature {
+impl SeismicCompact for PqSignature {
     fn to_compact<B>(&self, buf: &mut B) -> usize
     where
         B: bytes::BufMut + AsMut<[u8]>,
@@ -43,10 +44,6 @@ impl Compact for PqSignature {
         put_length_prefixed(buf, self.public_key());
         put_length_prefixed(buf, self.signature());
         0
-    }
-
-    fn from_compact(buf: &[u8], _len: usize) -> (Self, &[u8]) {
-        read_pq_signature(buf).expect("invalid compact PQ signature")
     }
 
     #[cfg(feature = "std")]
@@ -76,7 +73,7 @@ fn read_seismic_signature(buf: &[u8], sig_bit: usize) -> Option<(SeismicSignatur
 /// Tagged compact encoding for dual-scheme [`SeismicSignature`]:
 /// - `0x00 || r (32) || s (32)` with `sig_bit` carrying ECDSA y-parity (`0`/`1`)
 /// - `0x01 || len(pk) || pk || len(sig) || sig` with `sig_bit = 0`
-impl Compact for SeismicSignature {
+impl SeismicCompact for SeismicSignature {
     fn to_compact<B>(&self, buf: &mut B) -> usize
     where
         B: bytes::BufMut + AsMut<[u8]>,
@@ -91,10 +88,6 @@ impl Compact for SeismicSignature {
                 pq.to_compact(buf)
             }
         }
-    }
-
-    fn from_compact(buf: &[u8], len: usize) -> (Self, &[u8]) {
-        read_seismic_signature(buf, len).expect("invalid compact seismic signature")
     }
 
     #[cfg(feature = "std")]

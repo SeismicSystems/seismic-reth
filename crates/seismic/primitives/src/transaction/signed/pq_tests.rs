@@ -15,7 +15,7 @@ use super::{
 use alloy_consensus::SignableTransaction;
 use alloy_primitives::{hex, Signature, U256};
 use core::str::FromStr;
-use reth_codecs::Compact;
+use reth_codecs::CompactEncode;
 use seismic_alloy_consensus::{
     address_from_public_key, GasPayment, PqSignature, ML_DSA_65_SIGNATURE_GAS,
 };
@@ -155,7 +155,7 @@ fn count_panics<R>(f: impl FnOnce() -> R) -> (R, usize) {
 
 fn compact_row(signed: &SeismicTransactionSigned) -> Vec<u8> {
     let mut row = Vec::new();
-    signed.to_compact(&mut row);
+    signed.encode_compact(&mut row);
     row
 }
 
@@ -194,7 +194,6 @@ fn try_from_compact_roundtrips_both_schemes_without_panicking() {
                 count_panics(|| SeismicTransactionSigned::try_from_compact(&row, row.len()));
             assert_eq!(decoded.unwrap().0, signed);
             assert_eq!(panics, 0);
-            assert_eq!(SeismicTransactionSigned::from_compact(&row, row.len()).0, signed);
         }
     }
 }
@@ -240,6 +239,17 @@ fn try_from_compact_rejects_bad_signatures_without_panicking() {
             count_panics(|| SeismicTransactionSigned::try_from_compact(&row, row.len()));
         assert!(decoded.is_none(), "{name} must not decode");
         assert_eq!(panics, 0, "{name} must be rejected without unwinding");
+    }
+}
+
+#[test]
+fn truncated_seismic_body_is_rejected_without_unwinding() {
+    let row = compact_row(&seismic_signed_tx(false, TxKind::Create, Bytes::new()));
+    for end in PQ_ROW_SIGNATURE_END..row.len() {
+        let (decoded, panics) =
+            count_panics(|| SeismicTransactionSigned::try_from_compact(&row[..end], end));
+        assert!(decoded.is_none(), "accepted truncated row at {end}");
+        assert_eq!(panics, 0, "unwound at {end}");
     }
 }
 
