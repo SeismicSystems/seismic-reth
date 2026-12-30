@@ -788,6 +788,7 @@ mod tests {
     /// put on: decoding checks lengths only.
     pub(super) fn dummy_pq_signature() -> SeismicSignature {
         SeismicSignature::ml_dsa65_sign(&get_signing_private_key(), &B256::ZERO)
+            .expect("test key or signature")
     }
 
     pub(super) fn dummy_ecdsa_signature() -> SeismicSignature {

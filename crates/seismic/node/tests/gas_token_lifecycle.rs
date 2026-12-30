@@ -50,7 +50,7 @@ impl Holdings {
 #[tokio::test(flavor = "multi_thread")]
 async fn registry_order_fallback_and_activation_on_a_real_node() -> eyre::Result<()> {
     let mut context = TokenTestContext::new(false).await?;
-    let signer = PqSigner::from_seed(&B256::random().0);
+    let signer = PqSigner::from_seed(&B256::random().0).expect("test key or signature");
     let holder = signer.address();
     let susdc = context.bootstrap(TokenKind::Susdc, holder, false).await?;
     let hyp = context.bootstrap(TokenKind::HypErc20, holder, false).await?;

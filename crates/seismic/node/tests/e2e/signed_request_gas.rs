@@ -51,7 +51,9 @@ impl Sender<'_> {
         let hash = <TxSeismic as SignableTransaction<SeismicSignature>>::signature_hash(tx);
         let signature = match self.scheme {
             Scheme::Ecdsa => SeismicSignature::Ecdsa(ecdsa_sign(hash)),
-            Scheme::MlDsa65 => SeismicSignature::MlDsa65(self.pq.sign_hash(&hash)),
+            Scheme::MlDsa65 => {
+                SeismicSignature::MlDsa65(self.pq.sign_hash(&hash).expect("test signature"))
+            }
         };
         raw(tx.clone(), signature).0
     }

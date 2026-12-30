@@ -935,7 +935,7 @@ mod tests {
         }
 
         let keyring = Arc::new(reth_seismic_keys::PurposeKeyring::single_epoch(
-            alloy_seismic_evm::PurposeKeys::well_known(),
+            alloy_seismic_evm::PurposeKeys::well_known().expect("test key or signature"),
         ));
         let spec = reth_seismic_chainspec::SEISMIC_DEV.clone();
 
