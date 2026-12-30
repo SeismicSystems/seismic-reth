@@ -66,9 +66,9 @@ seismic-revm = { workspace = true }
 serde.workspace = true
 eyre.workspace = true
 futures-util.workspace = true
-hkdf.workspace = true
+hkdf = { workspace = true, optional = true }
 metrics.workspace = true
-sha2.workspace = true
+sha2 = { workspace = true, optional = true }
 tracing.workspace = true
 
 alloy-rpc-types = { workspace = true }
@@ -121,6 +121,7 @@ reth-primitives-traits.workspace = true
 alloy-rpc-types-engine.workspace = true
 
 [features]
+dev-keys = ["alloy-seismic-evm/dev-keys", "dep:hkdf", "dep:sha2"]
 default = ["reth-codec"]
 asm-keccak = [
     "alloy-primitives/asm-keccak",

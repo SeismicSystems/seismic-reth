@@ -15,10 +15,12 @@ const PURPOSE_KEY_EPOCH: u64 = 0;
 
 /// The HKDF salt the custodian uses for purpose-key derivation; mirrored here so the
 /// built-in dev derivation stays structurally identical to the custodian's scheme.
+#[cfg(any(test, feature = "dev-keys"))]
 const PURPOSE_DERIVE_SALT: &[u8] = b"seismic-purpose-derive-salt";
 
 /// The publicly-known root the built-in source derives epoch > 0 keys from.
 /// Exactly 32 bytes, zero secrecy by design (dev networks only).
+#[cfg(any(test, feature = "dev-keys"))]
 const DEV_WELL_KNOWN_ROOT: [u8; 32] = *b"seismic-well-known-dev-root-key!";
 
 /// The well-known purpose keys for `epoch`, used with
@@ -35,14 +37,15 @@ const DEV_WELL_KNOWN_ROOT: [u8; 32] = *b"seismic-well-known-dev-root-key!";
 // epoch > 0 even with the same root. The registry is present in dev genesis:
 // do not mix built-in and custodian-derived keys on a rotating network. The
 // branch-specific schedule fix does not resolve this derivation mismatch.
+#[cfg(any(test, feature = "dev-keys"))]
 pub fn well_known_purpose_keys_at(epoch: u64) -> eyre::Result<PurposeKeys> {
     if epoch == 0 {
-        return Ok(PurposeKeys::well_known());
+        return Ok(PurposeKeys::well_known()?);
     }
     let tx_io = TxIoKeypair::from_seed(&derive_dev_purpose_bytes(
         seismic_crypto::pq::TX_IO_KEM_PURPOSE,
         epoch,
-    )?);
+    )?)?;
     let rng_ikm =
         RngIkm::from_bytes(derive_dev_purpose_bytes::<{ RngIkm::LEN }>("rng-precompile", epoch)?);
     Ok(PurposeKeys { tx_io, rng_ikm })
@@ -50,6 +53,7 @@ pub fn well_known_purpose_keys_at(epoch: u64) -> eyre::Result<PurposeKeys> {
 
 /// HKDF-SHA256 expansion mirroring the custodian's derivation:
 /// `info = "seismic-purpose-{label}" || epoch_be`.
+#[cfg(any(test, feature = "dev-keys"))]
 fn derive_dev_purpose_bytes<const N: usize>(label: &str, epoch: u64) -> eyre::Result<[u8; N]> {
     let hk = hkdf::Hkdf::<sha2::Sha256>::new(Some(PURPOSE_DERIVE_SALT), &DEV_WELL_KNOWN_ROOT);
     let mut info = format!("seismic-purpose-{label}").into_bytes();
@@ -64,47 +68,33 @@ fn derive_dev_purpose_bytes<const N: usize>(label: &str, epoch: u64) -> eyre::Re
 /// `--seismic.purpose-keys-source built-in`, otherwise fetched from the key
 /// custodian's Unix socket (`--seismic.custodian.socket`).
 /// This must be called before building the node components.
-/// Panics if purpose keys cannot be fetched from the custodian.
-#[allow(clippy::panic)] // Intentional panic on fetching keys failure - purpose keys are required
-pub async fn fetch_purpose_keys<T>(config: &T) -> PurposeKeys
+pub async fn fetch_purpose_keys<T>(config: &T) -> eyre::Result<PurposeKeys>
 where
     T: AsRef<PurposeKeysArgs>,
 {
-    match fetch_epoch_keys(config, PURPOSE_KEY_EPOCH).await {
-        Ok(purpose_keys) => purpose_keys,
-        Err(e) => panic!("FATAL: Failed to fetch purpose keys on boot: {e}"),
-    }
+    fetch_epoch_keys(config, PURPOSE_KEY_EPOCH).await
 }
 
-/// Fetch the purpose keys for `epoch`: derived locally with
-/// `--seismic.purpose-keys-source built-in`, otherwise fetched from the custodian
-/// socket with one bounded retry pass (total attempts = `custodian.retries` + 1).
-///
-/// Unlike [`fetch_purpose_keys`] this returns an error instead of panicking, so the
-/// rotation watcher can keep retrying across its own loop while boot-time callers
-/// escalate as they see fit.
+/// Fetch the purpose keys for `epoch`. Public keys for development networks require
+/// both the `dev-keys` build feature and the explicit built-in key source.
 pub async fn fetch_epoch_keys<T>(config: &T, epoch: u64) -> eyre::Result<PurposeKeys>
 where
     T: AsRef<PurposeKeysArgs>,
 {
     let config = config.as_ref();
     if config.source == PurposeKeysSource::BuiltIn {
-        info!(target: "reth::cli", epoch, "Using built-in well-known purpose keys (no TEE)");
-        // Real keys with zero secrecy, not mocks: on pre-TEE networks — the live testnet
-        // included — every node boots with this source, so the well-known keys are the
-        // consensus-visible network keys. Wallets encrypt to the tx-io public key, sync
-        // decrypts history with the secret one, and the ikm seeds the RNG precompile.
-        // TODO: these are the only keys reth can run without a custodian; there is no way
-        // to input other key material. By mainnet launch, a pre-TEE mainnet must not run
-        // keys published on GitHub — needs a per-network keypair provisioned outside
-        // source control (e.g. a `file` key source), while sanvil/dev networks stay on the
-        // well-known keys.
-        return well_known_purpose_keys_at(epoch);
+        #[cfg(any(test, feature = "dev-keys"))]
+        {
+            warn!(target: "reth::cli", epoch, "Using public development keys without confidentiality");
+            return well_known_purpose_keys_at(epoch);
+        }
+        #[cfg(not(any(test, feature = "dev-keys")))]
+        eyre::bail!("built-in purpose keys require a development build with --features dev-keys");
     }
 
     let custodian = &config.custodian;
     info!(target: "reth::cli", epoch, "Fetching purpose keys from the custodian socket");
-    let mut failures = 0;
+    let mut failures = 0u64;
     loop {
         match fetch_keys_from_custodian(&custodian.socket, custodian.timeout_seconds, epoch).await {
             Ok(purpose_keys) => {
@@ -114,7 +104,7 @@ where
             Err(e) => {
                 warn!(target: "reth::cli", epoch, "Failure to fetch purpose keys {}/{}: {}", failures, custodian.retries, e);
                 failures += 1;
-                if failures > custodian.retries {
+                if failures > u64::from(custodian.retries) {
                     return Err(eyre::eyre!(
                         "failed to fetch purpose keys for epoch {epoch} from the custodian after {failures} attempts: {e}"
                     ));
@@ -154,7 +144,7 @@ fn purpose_keys_from_custodian_bytes(
     rng: &RngIkmBytes,
 ) -> eyre::Result<PurposeKeys> {
     Ok(PurposeKeys {
-        tx_io: TxIoKeypair::from_seed(&tx_io.sk),
+        tx_io: TxIoKeypair::from_seed(&tx_io.sk)?,
         rng_ikm: RngIkm::from_bytes(rng.ikm),
     })
 }

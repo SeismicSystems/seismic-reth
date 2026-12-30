@@ -40,6 +40,7 @@ tracing.workspace = true
 tokio.workspace = true
 
 [features]
+dev-keys = ["reth-seismic-node/dev-keys"]
 default = ["jemalloc"]
 asm-keccak = [
     "reth-node-core/asm-keccak",
