@@ -45,7 +45,8 @@ fn ml_dsa_transactions() -> Vec<SeismicTransactionSigned> {
     .into_iter()
     .map(|tx| {
         let signature =
-            SeismicSignature::ml_dsa65_sign(&get_signing_private_key(), &tx.signature_hash());
+            SeismicSignature::ml_dsa65_sign(&get_signing_private_key(), &tx.signature_hash())
+                .expect("test key or signature");
         SeismicTransactionSigned::new_unhashed(tx, signature)
     })
     .collect()

@@ -404,7 +404,9 @@ mod tests {
     fn test_evm_config() -> SeismicEvmConfig {
         SeismicEvmConfig::new(
             SEISMIC_MAINNET.clone(),
-            Arc::new(PurposeKeyring::single_epoch(PurposeKeys::well_known())),
+            Arc::new(PurposeKeyring::single_epoch(
+                PurposeKeys::well_known().expect("test key or signature"),
+            )),
         )
     }
 
@@ -445,7 +447,7 @@ mod tests {
             }])
             .unwrap(),
         });
-        let mut keys = PurposeKeys::well_known();
+        let mut keys = PurposeKeys::well_known().expect("test key or signature");
         keys.rng_ikm = seismic_revm::RngIkm::from_bytes([42; 64]);
         live.executor_factory.keyring.insert_epoch(1, keys).unwrap();
         let env = snapshot.evm_env(&Header {
@@ -589,7 +591,9 @@ mod tests {
 
         // Use the `SeismicEvmConfig` to create the `cfg_env` and `block_env` based on the
         // ChainSpec, Header, and total difficulty
-        let keyring = Arc::new(PurposeKeyring::single_epoch(PurposeKeys::well_known()));
+        let keyring = Arc::new(PurposeKeyring::single_epoch(
+            PurposeKeys::well_known().expect("test key or signature"),
+        ));
         let EvmEnv { cfg_env, .. } =
             SeismicEvmConfig::new(Arc::new(chain_spec.clone()), keyring).evm_env(&header);
 
@@ -1172,7 +1176,9 @@ mod tests {
 
         let config = SeismicEvmConfig::new(
             reth_seismic_chainspec::SEISMIC_DEV.clone(),
-            Arc::new(PurposeKeyring::single_epoch(PurposeKeys::well_known())),
+            Arc::new(PurposeKeyring::single_epoch(
+                PurposeKeys::well_known().expect("test key or signature"),
+            )),
         );
         let seconds = 1_800_000_000;
         let contract = Address::with_last_byte(0xbb);
