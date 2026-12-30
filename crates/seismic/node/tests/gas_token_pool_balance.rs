@@ -28,7 +28,7 @@ fn mined_hashes(block: &SealedBlock<SeismicBlock>) -> Vec<B256> {
 async fn token_balance_changes_demote_and_promote_a_pending_nonce_sequence() -> eyre::Result<()> {
     let kind = TokenKind::Susdc;
     let mut context = TokenTestContext::new(false).await?;
-    let signer = PqSigner::from_seed(&B256::random().0);
+    let signer = PqSigner::from_seed(&B256::random().0).expect("test key or signature");
     let holder = signer.address();
     let susdc = context.bootstrap(kind, holder, false).await?;
     // Maximum cost of one fixture transaction, in SUSDC base units (ceil of 6e6 * 20 gwei).

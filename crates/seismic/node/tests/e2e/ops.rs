@@ -93,7 +93,9 @@ fn build_sentinel_tx(signer: &PqSigner, chain_id: u64, calldata: Bytes) -> Bytes
     };
 
     let sig = SeismicSignature::MlDsa65(
-        signer.sign_hash(&SignableTransaction::<SeismicSignature>::signature_hash(&tx)),
+        signer
+            .sign_hash(&SignableTransaction::<SeismicSignature>::signature_hash(&tx))
+            .expect("test signature"),
     );
     let signed = SignableTransaction::<SeismicSignature>::into_signed(tx, sig);
     let envelope = SeismicTxEnvelope::Eip2930(signed);
@@ -149,7 +151,9 @@ fn build_sentinel_typed_data_tx(
         authorization_list: vec![],
     };
     let sig = SeismicSignature::MlDsa65(
-        signer.sign_hash(&SignableTransaction::<SeismicSignature>::signature_hash(&tx)),
+        signer
+            .sign_hash(&SignableTransaction::<SeismicSignature>::signature_hash(&tx))
+            .expect("test signature"),
     );
     let signed = SignableTransaction::<SeismicSignature>::into_signed(tx, sig);
     let expected_hash = *signed.hash();
@@ -379,7 +383,7 @@ async fn test_ops_sentinel_whitelist_from_governance_key_both_payload_forms() {
     // submissions around the sentinel check would surface here as a pool insertion
     // (hash visible via eth_getTransactionByHash) and a missing whitelist mutation.
     reth_tracing::init_test_tracing();
-    let governance = PqSigner::from_seed(&B256::random().0);
+    let governance = PqSigner::from_seed(&B256::random().0).expect("test key or signature");
     let reader = PrivateKeySigner::random();
 
     let (node, _tasks, _wallet) = launch_ops_node(&governance).await.unwrap();
@@ -506,9 +510,9 @@ async fn test_ops_sentinel_whitelist_from_non_governance_key_fails_both_payload_
     // carried the sentinel action, so the same attacker-signed action is
     // submitted both as raw RLP bytes and as EIP-712 typed data.
     reth_tracing::init_test_tracing();
-    let governance = PqSigner::from_seed(&B256::random().0);
-    let attacker = PqSigner::from_seed(&B256::random().0);
-    let target = PqSigner::from_seed(&B256::random().0);
+    let governance = PqSigner::from_seed(&B256::random().0).expect("test key or signature");
+    let attacker = PqSigner::from_seed(&B256::random().0).expect("test key or signature");
+    let target = PqSigner::from_seed(&B256::random().0).expect("test key or signature");
 
     let (node, _tasks, _wallet) = launch_ops_node(&governance).await.unwrap();
     let rpc_url = node.rpc_url().to_string();
@@ -557,8 +561,8 @@ async fn test_ops_sentinel_whitelist_from_non_governance_key_fails_both_payload_
 #[tokio::test(flavor = "multi_thread")]
 async fn test_ops_sentinel_rejects_wrong_validator_id() {
     reth_tracing::init_test_tracing();
-    let governance = PqSigner::from_seed(&B256::random().0);
-    let reader = PqSigner::from_seed(&B256::random().0);
+    let governance = PqSigner::from_seed(&B256::random().0).expect("test key or signature");
+    let reader = PqSigner::from_seed(&B256::random().0).expect("test key or signature");
 
     let (node, _tasks, _wallet) = launch_ops_node(&governance).await.unwrap();
     let client = HttpClientBuilder::default().build(node.rpc_url()).unwrap();
@@ -585,8 +589,8 @@ async fn test_ops_sentinel_rejects_wrong_validator_id() {
 #[tokio::test(flavor = "multi_thread")]
 async fn test_ops_sentinel_rejects_non_canonical_recent_block_hash() {
     reth_tracing::init_test_tracing();
-    let governance = PqSigner::from_seed(&B256::random().0);
-    let reader = PqSigner::from_seed(&B256::random().0);
+    let governance = PqSigner::from_seed(&B256::random().0).expect("test key or signature");
+    let reader = PqSigner::from_seed(&B256::random().0).expect("test key or signature");
 
     let (node, _tasks, _wallet) = launch_ops_node(&governance).await.unwrap();
     let client = HttpClientBuilder::default().build(node.rpc_url()).unwrap();
@@ -614,8 +618,8 @@ async fn test_ops_sentinel_rejects_non_canonical_recent_block_hash() {
 #[tokio::test(flavor = "multi_thread")]
 async fn test_ops_sentinel_rejects_block_range_over_bound() {
     reth_tracing::init_test_tracing();
-    let governance = PqSigner::from_seed(&B256::random().0);
-    let reader = PqSigner::from_seed(&B256::random().0);
+    let governance = PqSigner::from_seed(&B256::random().0).expect("test key or signature");
+    let reader = PqSigner::from_seed(&B256::random().0).expect("test key or signature");
 
     let (node, _tasks, _wallet) = launch_ops_node(&governance).await.unwrap();
     let client = HttpClientBuilder::default().build(node.rpc_url()).unwrap();
@@ -646,8 +650,8 @@ async fn test_ops_sentinel_rejects_block_range_over_bound() {
 #[tokio::test(flavor = "multi_thread")]
 async fn test_ops_sentinel_rejects_expired_against_head() {
     reth_tracing::init_test_tracing();
-    let governance = PqSigner::from_seed(&B256::random().0);
-    let reader = PqSigner::from_seed(&B256::random().0);
+    let governance = PqSigner::from_seed(&B256::random().0).expect("test key or signature");
+    let reader = PqSigner::from_seed(&B256::random().0).expect("test key or signature");
 
     let (mut node, _tasks, _wallet) = launch_ops_node(&governance).await.unwrap();
     let client = HttpClientBuilder::default().build(node.rpc_url()).unwrap();
@@ -681,8 +685,8 @@ async fn test_ops_sentinel_rejects_expired_against_head() {
 #[tokio::test(flavor = "multi_thread")]
 async fn test_ops_sentinel_rejects_replayed_nonce() {
     reth_tracing::init_test_tracing();
-    let governance = PqSigner::from_seed(&B256::random().0);
-    let reader = PqSigner::from_seed(&B256::random().0);
+    let governance = PqSigner::from_seed(&B256::random().0).expect("test key or signature");
+    let reader = PqSigner::from_seed(&B256::random().0).expect("test key or signature");
 
     let (node, _tasks, _wallet) = launch_ops_node(&governance).await.unwrap();
     let client = HttpClientBuilder::default().build(node.rpc_url()).unwrap();
@@ -715,7 +719,7 @@ async fn test_ops_sentinel_rejects_replayed_nonce() {
 #[tokio::test(flavor = "multi_thread")]
 async fn test_ops_bootstrap_endpoints_are_unauthenticated() {
     reth_tracing::init_test_tracing();
-    let governance = PqSigner::from_seed(&B256::random().0);
+    let governance = PqSigner::from_seed(&B256::random().0).expect("test key or signature");
 
     let (node, _tasks, _wallet) = launch_ops_node(&governance).await.unwrap();
     let ops_client = build_ops_client(&node_ops_url!(node));
@@ -730,8 +734,8 @@ async fn test_ops_bootstrap_endpoints_are_unauthenticated() {
 #[tokio::test(flavor = "multi_thread")]
 async fn test_ops_admin_nonce_advances_after_successful_sentinel_tx() {
     reth_tracing::init_test_tracing();
-    let governance = PqSigner::from_seed(&B256::random().0);
-    let reader = PqSigner::from_seed(&B256::random().0);
+    let governance = PqSigner::from_seed(&B256::random().0).expect("test key or signature");
+    let reader = PqSigner::from_seed(&B256::random().0).expect("test key or signature");
 
     let (node, _tasks, _wallet) = launch_ops_node(&governance).await.unwrap();
     let client = HttpClientBuilder::default().build(node.rpc_url()).unwrap();
@@ -764,8 +768,8 @@ async fn test_ops_sentinel_rejects_expires_before_reference() {
     // `expires_at_block < reference_block_number` sub-arm of check #3, which
     // catches envelopes built with a reference newer than the expiry.
     reth_tracing::init_test_tracing();
-    let governance = PqSigner::from_seed(&B256::random().0);
-    let reader = PqSigner::from_seed(&B256::random().0);
+    let governance = PqSigner::from_seed(&B256::random().0).expect("test key or signature");
+    let reader = PqSigner::from_seed(&B256::random().0).expect("test key or signature");
 
     let (mut node, _tasks, _wallet) = launch_ops_node(&governance).await.unwrap();
     let client = HttpClientBuilder::default().build(node.rpc_url()).unwrap();
@@ -806,8 +810,8 @@ async fn test_ops_sentinel_accepts_admin_nonce_gap_jump() {
     // be strictly greater, and anything lower (including values inside the
     // jumped-over range) is silently dropped as a stale/replay payload.
     reth_tracing::init_test_tracing();
-    let governance = PqSigner::from_seed(&B256::random().0);
-    let reader = PqSigner::from_seed(&B256::random().0);
+    let governance = PqSigner::from_seed(&B256::random().0).expect("test key or signature");
+    let reader = PqSigner::from_seed(&B256::random().0).expect("test key or signature");
 
     let (node, _tasks, _wallet) = launch_ops_node(&governance).await.unwrap();
     let client = HttpClientBuilder::default().build(node.rpc_url()).unwrap();
@@ -861,7 +865,7 @@ async fn test_ops_non_bootstrap_method_requires_signature() {
     // an X-Signature header must be rejected with 400 by the auth path.
     // Also confirms the matches! arm is exact-match and not substring-prone.
     reth_tracing::init_test_tracing();
-    let governance = PqSigner::from_seed(&B256::random().0);
+    let governance = PqSigner::from_seed(&B256::random().0).expect("test key or signature");
     let (node, _tasks, _wallet) = launch_ops_node(&governance).await.unwrap();
     let ops_url = node_ops_url!(node);
 
@@ -911,8 +915,8 @@ async fn test_ops_sentinel_does_not_burn_nonce_on_action_validation_failure() {
     // nonce and re-sign. Same envelope nonce must work on retry with a corrected
     // expires_at.
     reth_tracing::init_test_tracing();
-    let governance = PqSigner::from_seed(&B256::random().0);
-    let reader = PqSigner::from_seed(&B256::random().0);
+    let governance = PqSigner::from_seed(&B256::random().0).expect("test key or signature");
+    let reader = PqSigner::from_seed(&B256::random().0).expect("test key or signature");
 
     let (node, _tasks, _wallet) = launch_ops_node(&governance).await.unwrap();
     let client = HttpClientBuilder::default().build(node.rpc_url()).unwrap();
@@ -971,8 +975,8 @@ async fn test_ops_sentinel_rejected_by_send_raw_transaction_sync() {
     // sync endpoint must reject them immediately rather than time out at 30s
     // (the upstream default).
     reth_tracing::init_test_tracing();
-    let governance = PqSigner::from_seed(&B256::random().0);
-    let reader = PqSigner::from_seed(&B256::random().0);
+    let governance = PqSigner::from_seed(&B256::random().0).expect("test key or signature");
+    let reader = PqSigner::from_seed(&B256::random().0).expect("test key or signature");
 
     let (node, _tasks, _wallet) = launch_ops_node(&governance).await.unwrap();
     let client = HttpClientBuilder::default().build(node.rpc_url()).unwrap();
@@ -1028,7 +1032,7 @@ async fn test_ops_sentinel_whitelisted_key_expires_when_head_passes_key_block() 
     // block, and is then rejected. Confirms the validator's view of expiry is
     // bound to canonical head, not host wall clock.
     reth_tracing::init_test_tracing();
-    let governance = PqSigner::from_seed(&B256::random().0);
+    let governance = PqSigner::from_seed(&B256::random().0).expect("test key or signature");
     let reader = PrivateKeySigner::random();
 
     let (mut node, _tasks, _wallet) = launch_ops_node(&governance).await.unwrap();

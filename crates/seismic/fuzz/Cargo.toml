@@ -14,7 +14,7 @@ workspace = true
 [dependencies]
 # seismic
 seismic-revm.workspace = true
-alloy-seismic-evm.workspace = true
+alloy-seismic-evm = { workspace = true, features = ["dev-keys"] }
 seismic-alloy-consensus.workspace = true
 
 # reth

@@ -12,7 +12,7 @@ description = "Test helpers for building and signing Seismic transactions"
 workspace = true
 
 [dependencies]
-seismic-crypto.workspace = true
+seismic-crypto = { workspace = true, features = ["dev-keys"] }
 
 # reth
 reth-seismic-primitives.workspace = true

@@ -45,8 +45,9 @@ async fn registered_private_balance_is_not_exposed_by_unsigned_balance_rpcs() ->
     ensure_mock_purpose_keys();
     let signer = PqSigner::from_seed(&hex!(
         "92db14e403b83dfe3df233f83dfa3a0d7096f21ca9b0d6d6b8d88b2b4ec1564e"
-    ));
-    let bootstrap = PqSigner::from_seed(&SIGNING_KEY_SEED);
+    ))
+    .expect("test key or signature");
+    let bootstrap = PqSigner::from_seed(&SIGNING_KEY_SEED).expect("test key or signature");
     let victim = signer.address();
     let token = Address::with_last_byte(0xee);
     let root = (U256::from(1) << 200usize) + U256::from(3);
