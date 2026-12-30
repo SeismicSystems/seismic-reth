@@ -81,7 +81,7 @@ async fn reorg_out(
 #[tokio::test(flavor = "multi_thread")]
 async fn reorg_reverting_a_token_burn_repromotes_the_pending_sequence() -> eyre::Result<()> {
     let mut context = TokenTestContext::new(false).await?;
-    let signer = PqSigner::from_seed(&B256::random().0);
+    let signer = PqSigner::from_seed(&B256::random().0).expect("test key or signature");
     let holder = signer.address();
     let susdc = context.bootstrap(TokenKind::Susdc, holder, false).await?;
     let funded = context.token_balance(&susdc, holder)?;
@@ -136,7 +136,7 @@ async fn reorg_reverting_a_token_burn_repromotes_the_pending_sequence() -> eyre:
 #[tokio::test(flavor = "multi_thread")]
 async fn reorg_reverting_a_deactivation_repromotes_the_explicit_payment() -> eyre::Result<()> {
     let mut context = TokenTestContext::new(false).await?;
-    let signer = PqSigner::from_seed(&B256::random().0);
+    let signer = PqSigner::from_seed(&B256::random().0).expect("test key or signature");
     let holder = signer.address();
     let susdc = context.bootstrap(TokenKind::Susdc, holder, false).await?;
     let funded = context.token_balance(&susdc, holder)?;

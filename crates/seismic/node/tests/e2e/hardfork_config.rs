@@ -22,7 +22,7 @@ static INIT_KEYS: Once = Once::new();
 fn ensure_mock_purpose_keys() {
     INIT_KEYS.call_once(|| {
         init_purpose_keyring(std::sync::Arc::new(PurposeKeyring::single_epoch(
-            PurposeKeys::well_known(),
+            PurposeKeys::well_known().expect("test key or signature"),
         )));
     });
 }
