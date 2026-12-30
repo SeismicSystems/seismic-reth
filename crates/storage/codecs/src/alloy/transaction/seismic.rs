@@ -131,7 +131,7 @@ mod header {
         pub(super) nonce: B4,
         pub(super) gas_price: B5,
         pub(super) gas_limit: B4,
-        pub(super) to: B1,
+        pub(super) recipient: B1,
         pub(super) value: B6,
     }
 }
@@ -173,7 +173,7 @@ impl SeismicCompact for AlloyTxSeismic {
         flags.set_gas_price(self.gas_price.to_compact(&mut data) as u8);
         flags.set_gas_limit(self.gas_limit.to_compact(&mut data) as u8);
         self.gas_payment.to_compact(&mut data);
-        flags.set_to(self.to.to_compact(&mut data) as u8);
+        flags.set_recipient(self.to.to_compact(&mut data) as u8);
         flags.set_value(self.value.to_compact(&mut data) as u8);
         self.seismic_elements.to_compact(&mut data);
         self.authorization_list.to_compact(&mut data);
@@ -192,7 +192,7 @@ impl SeismicCompact for AlloyTxSeismic {
         let (gas_price, buf) = read_number(buf, flags.gas_price())?;
         let (gas_limit, buf) = read_number(buf, flags.gas_limit())?;
         let (gas_payment, buf) = GasPayment::try_from_compact(buf, 0)?;
-        let (to, buf) = if flags.to() == 0 {
+        let (to, buf) = if flags.recipient() == 0 {
             (TxKind::Create, buf)
         } else {
             let (address, buf) = buf.split_first_chunk::<20>()?;
