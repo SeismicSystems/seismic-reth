@@ -161,7 +161,7 @@ mod tests {
     #[test]
     fn well_known_at_epoch_zero_is_the_well_known_keys() {
         let at_zero = well_known_purpose_keys_at(0).expect("epoch 0 derivation");
-        let well_known = PurposeKeys::well_known();
+        let well_known = PurposeKeys::well_known().expect("test key or signature");
         assert_eq!(at_zero.tx_io, well_known.tx_io);
         assert_eq!(at_zero.rng_ikm, well_known.rng_ikm);
     }
@@ -179,7 +179,7 @@ mod tests {
         assert_ne!(one_a.tx_io, two.tx_io);
         assert_ne!(one_a.rng_ikm, two.rng_ikm);
 
-        let zero = PurposeKeys::well_known();
+        let zero = PurposeKeys::well_known().expect("test key or signature");
         assert_ne!(one_a.tx_io, zero.tx_io);
         assert_ne!(one_a.rng_ikm, zero.rng_ikm);
     }
@@ -205,7 +205,7 @@ mod tests {
         let rng = RngIkmBytes { ikm: *well_known_rng_ikm().as_bytes() };
 
         let keys = purpose_keys_from_custodian_bytes(&tx_io, &rng).expect("decode purpose keys");
-        let expected = PurposeKeys::well_known();
+        let expected = PurposeKeys::well_known().expect("test key or signature");
         assert_eq!(keys.tx_io, expected.tx_io);
         assert_eq!(keys.rng_ikm, expected.rng_ikm);
     }

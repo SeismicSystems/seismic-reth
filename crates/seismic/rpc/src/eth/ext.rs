@@ -1128,7 +1128,7 @@ mod tests {
 
     fn test_keys(seed: u8) -> PurposeKeys {
         PurposeKeys {
-            tx_io: TxIoKeypair::from_seed(&[seed; 64]),
+            tx_io: TxIoKeypair::from_seed(&[seed; 64]).expect("test key or signature"),
             rng_ikm: seismic_crypto::RngIkm::from_bytes([seed; 64]),
         }
     }

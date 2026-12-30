@@ -97,7 +97,8 @@ impl Scheme {
             Self::Ecdsa => {
                 SeismicSignature::Ecdsa(sign_message(B256::from(SIGNING_KEY_SEED), hash).unwrap())
             }
-            Self::MlDsa65 => SeismicSignature::ml_dsa65_sign(&get_signing_private_key(), &hash),
+            Self::MlDsa65 => SeismicSignature::ml_dsa65_sign(&get_signing_private_key(), &hash)
+                .expect("test key or signature"),
         }
     }
 
@@ -151,7 +152,9 @@ fn signed_read(scheme: Scheme, to: TxKind, chain_id: u64) -> SignedRead {
 fn evm_config() -> SeismicEvmConfig {
     SeismicEvmConfig::new(
         SEISMIC_MAINNET.clone(),
-        Arc::new(PurposeKeyring::single_epoch(PurposeKeys::well_known())),
+        Arc::new(PurposeKeyring::single_epoch(
+            PurposeKeys::well_known().expect("test key or signature"),
+        )),
     )
 }
 
@@ -190,9 +193,12 @@ fn signable_request(request: &SignedRead) -> SignableSeismicTransactionRequest {
         .into();
     let call = resolve_seismic_call(SeismicCallRequest::Bytes(raw)).unwrap();
     assert_eq!(call.wire_input().as_ref(), Some(&request.ciphertext));
-    let plaintext =
-        seismic_call_to_plaintext_tx(&call, TxIoKeypair::well_known().secret_key(), &TipProvider)
-            .unwrap();
+    let plaintext = seismic_call_to_plaintext_tx(
+        &call,
+        TxIoKeypair::well_known().expect("test key or signature").secret_key(),
+        &TipProvider,
+    )
+    .unwrap();
     assert_eq!(plaintext.inner.input.input(), Some(&request.plaintext));
     (plaintext, call.signature_gas(), call.wire_input()).into()
 }

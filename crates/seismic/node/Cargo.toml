@@ -76,6 +76,9 @@ tokio = { workspace = true }
 jsonrpsee = { workspace = true }
 
 [dev-dependencies]
+hkdf.workspace = true
+sha2.workspace = true
+alloy-seismic-evm = { workspace = true, features = ["dev-keys"] }
 clap = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 tempfile.workspace = true
@@ -135,3 +138,7 @@ js-tracer = [
 reth-codec = [
     "reth-seismic-primitives/reth-codec",
 ]
+
+[[test]]
+name = "rotation_reorg"
+required-features = ["dev-keys"]
