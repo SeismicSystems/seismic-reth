@@ -220,7 +220,7 @@ where
                 runner.run_command_until_exit(|ctx| async move {
                     // For Stage commands, fetch the epoch-0 purpose keys first and
                     // seed a keyring with them
-                    let purpose_keys_response = fetch_purpose_keys(&ext_args).await;
+                    let purpose_keys_response = fetch_purpose_keys(&ext_args).await?;
 
                     // Initialize the purpose keyring in global storage
                     init_purpose_keyring(Arc::new(PurposeKeyring::single_epoch(
