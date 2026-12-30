@@ -18,7 +18,7 @@ use seismic_revm::gas_token_registry::{token_metadata_slot, GAS_TOKEN_REGISTRY, 
 async fn assert_bootstrap_and_fee_execution(kind: TokenKind, proxy: bool) -> eyre::Result<()> {
     let original_admin = SEISMIC_DEV.genesis.alloc.get(&PROXY_ADMIN).unwrap().storage.clone();
     let mut context = TokenTestContext::new(proxy).await?;
-    let signer = PqSigner::from_seed(&B256::random().0);
+    let signer = PqSigner::from_seed(&B256::random().0).expect("test key or signature");
     let holder = signer.address();
     {
         let state = context.node.inner.provider.latest()?;

@@ -754,7 +754,8 @@ mod test {
                 eth::SignableSeismicTransactionRequest, utils::seismic_call_to_plaintext_tx,
             };
             use reth_rpc_convert::transaction::TryIntoTxEnv;
-            let tx_io = seismic_crypto::pq::TxIoKeypair::well_known();
+            let tx_io =
+                seismic_crypto::pq::TxIoKeypair::well_known().expect("test key or signature");
             let provider = MockProvider::default();
             provider.add_canonical(0, B256::ZERO);
             for typed_data in [false, true] {
@@ -920,7 +921,8 @@ mod test {
             // silently skipping freshness validation and proceeding to decrypt.
             use crate::utils::{seismic_call_to_plaintext_tx, SeismicCall};
 
-            let tx_io = seismic_crypto::pq::TxIoKeypair::from_seed(&[1u8; 64]);
+            let tx_io = seismic_crypto::pq::TxIoKeypair::from_seed(&[1u8; 64])
+                .expect("test key or signature");
             // Provider is never touched: the missing-elements check fires before any lookup.
             let provider = MockProvider::default();
             let request = super::spoofed_request(None);

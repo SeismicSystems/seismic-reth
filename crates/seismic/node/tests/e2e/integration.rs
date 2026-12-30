@@ -1479,6 +1479,7 @@ async fn test_eth_simulate_v1_rejects_code_override() -> eyre::Result<()> {
 /// explicit bootstrap.
 pub(super) fn token_only_signer() -> PqSigner {
     PqSigner::from_seed(&hex!("92db14e403b83dfe3df233f83dfa3a0d7096f21ca9b0d6d6b8d88b2b4ec1564e"))
+        .expect("test key or signature")
 }
 
 /// `gas_price` is not part of the seismic-encrypted envelope, so mutating it post-encryption is
@@ -2895,7 +2896,8 @@ fn pq_signed_bytes<T>(signer: &PqSigner, tx: T) -> Bytes
 where
     T: SignableTransaction<SeismicSignature> + Into<SeismicTypedTransaction>,
 {
-    let signature = SeismicSignature::MlDsa65(signer.sign_hash(&tx.signature_hash()));
+    let signature =
+        SeismicSignature::MlDsa65(signer.sign_hash(&tx.signature_hash()).expect("test signature"));
     reth_seismic_primitives::SeismicTransactionSigned::new_unhashed(tx.into(), signature)
         .encoded_2718()
         .into()

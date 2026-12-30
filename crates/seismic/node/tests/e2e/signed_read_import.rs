@@ -49,7 +49,8 @@ fn signed_read_tx(chain_id: u64) -> SeismicTransactionSigned {
         },
         authorization_list: vec![],
     };
-    let signature = SeismicSignature::ml_dsa65_sign(&get_signing_private_key(), &B256::ZERO);
+    let signature = SeismicSignature::ml_dsa65_sign(&get_signing_private_key(), &B256::ZERO)
+        .expect("test key or signature");
     SeismicTransactionSigned::new_unhashed(SeismicTypedTransaction::Seismic(tx), signature)
 }
 
