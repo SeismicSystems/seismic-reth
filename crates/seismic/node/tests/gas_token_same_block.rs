@@ -50,7 +50,7 @@ async fn wait_for_pool_state(
 async fn same_block_deactivation_skips_then_demotes_and_reactivation_promotes() -> eyre::Result<()>
 {
     let mut context = TokenTestContext::new(false).await?;
-    let signer = PqSigner::from_seed(&B256::random().0);
+    let signer = PqSigner::from_seed(&B256::random().0).expect("test key or signature");
     let holder = signer.address();
     let susdc = context.bootstrap(TokenKind::Susdc, holder, false).await?;
     let funded = context.token_balance(&susdc, holder)?;

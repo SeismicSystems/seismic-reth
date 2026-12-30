@@ -95,7 +95,7 @@ fn get_nonce_request(address: Address, id: u64) -> String {
 }
 
 fn random_signer() -> PqSigner {
-    PqSigner::from_seed(&B256::random().0)
+    PqSigner::from_seed(&B256::random().0).expect("test key or signature")
 }
 
 /// The `X-Signature` header value: hex of `public_key ‖ signature`.
@@ -114,7 +114,7 @@ async fn send_signed_request(
     let signing_nonce = nonce.unwrap_or("");
     let hash = eip712_signing_hash(body.as_bytes(), signing_nonce, TEST_CHAIN_ID);
 
-    let sig_hex = signature_header(&signer.sign_hash(&hash));
+    let sig_hex = signature_header(&signer.sign_hash(&hash).expect("test signature"));
 
     let mut req = reqwest::Client::new()
         .post(url)
@@ -160,8 +160,8 @@ async fn test_ops_whitelisted_public_key_with_foreign_signature_is_rejected() {
     let body = get_storage_request(CONTRACT_ADDRESS, STORAGE_SLOT, 1);
     let hash = eip712_signing_hash(body.as_bytes(), "0", TEST_CHAIN_ID);
     let forged = PqSignature::new(
-        reader.sign_hash(&hash).public_key().clone(),
-        random_signer().sign_hash(&hash).signature().clone(),
+        reader.sign_hash(&hash).expect("test signature").public_key().clone(),
+        random_signer().sign_hash(&hash).expect("test signature").signature().clone(),
     );
     for (sig_hex, status) in [
         (signature_header(&forged), reqwest::StatusCode::UNAUTHORIZED),

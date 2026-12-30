@@ -81,6 +81,12 @@ jobs:
           toolchain: "1.95"
           components: clippy
       - uses: Swatinem/rust-cache@v2
+      - name: Check that the default node excludes public development keys
+        run: |
+          tree=$(cargo tree --locked -p seismic-reth -e normal,build --prefix none --format '{p} {f}')
+          if grep -E '^(seismic-crypto|reth-seismic-node|alloy-seismic-evm) .*\bdev-keys\b' <<< "$tree"; then
+            exit 1
+          fi
       - name: Clippy (seismic crates)
         # The two globs select seismic-authored crates by naming convention
         # (reth-seismic-* libraries, seismic-reth* binaries), so new ones
@@ -212,7 +218,7 @@ jobs:
           shared-key: "integration-test-cache"
       - name: seismic-node test
         # see profile.default in .config/nextest.toml for filtered tests
-        run: cargo nextest run --workspace -E '!kind(test)' --no-fail-fast
+        run: cargo nextest run --workspace --features reth-seismic-node/dev-keys -E '!kind(test)' --no-fail-fast
 
   integration-test:
     runs-on: depot-ubuntu-24.04-16
@@ -233,4 +239,4 @@ jobs:
           shared-key: "integration-test-cache"
       - name: seismic-node test
         # see profile.default in .config/nextest.toml for filtered tests
-        run: cargo nextest run --workspace -E 'kind(test)' --no-fail-fast
+        run: cargo nextest run --workspace --features reth-seismic-node/dev-keys -E 'kind(test)' --no-fail-fast

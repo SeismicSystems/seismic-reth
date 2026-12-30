@@ -263,13 +263,14 @@ fn cross_language_ts_wire_vectors_verify_and_decrypt() {
         |v: &serde_json::Value| -> Address { Address::from_str(v.as_str().unwrap()).unwrap() };
 
     let signing_seed: [u8; 32] = hex_bytes(&fixture["signer"]["seed"]).try_into().unwrap();
-    let signing_key = TxSignatureScheme::signing_key_from_seed(&signing_seed);
+    let signing_key =
+        TxSignatureScheme::signing_key_from_seed(&signing_seed).expect("test key or signature");
     let public_key = TxSignatureScheme::public_key(&signing_key);
     assert_eq!(public_key, hex_bytes(&fixture["signer"]["publicKey"]));
     assert_eq!(address_from_public_key(&public_key), hex_addr(&fixture["signer"]["address"]));
 
     let tee_seed: [u8; 64] = hex_bytes(&fixture["tee"]["seed"]).try_into().unwrap();
-    let tee_keypair = TxIoKeypair::from_seed(&tee_seed);
+    let tee_keypair = TxIoKeypair::from_seed(&tee_seed).expect("test key or signature");
     assert_eq!(tee_keypair.public_key(), hex_bytes(&fixture["tee"]["encapsulationKey"]).as_slice());
 
     let writes: Vec<serde_json::Value> =

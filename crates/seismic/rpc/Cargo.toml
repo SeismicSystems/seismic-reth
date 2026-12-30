@@ -87,7 +87,7 @@ reth-engine-primitives.workspace = true
 reth-node-ethereum.workspace = true
 reth-seismic-evm.workspace = true
 reth-seismic-test-utils.workspace = true
-alloy-seismic-evm.workspace = true
+alloy-seismic-evm = { workspace = true, features = ["dev-keys"] }
 reth-rpc-engine-api.workspace = true
 alloy-rpc-types-engine.workspace = true
 serde_json.workspace = true

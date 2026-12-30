@@ -46,14 +46,20 @@ impl Wallet {
 
 impl Default for Wallet {
     fn default() -> Self {
-        Self { inner: PqSigner::from_seed(&SIGNING_KEY_SEED), inner_nonce: 0, chain_id: 1 }
+        Self {
+            inner: PqSigner::from_seed(&SIGNING_KEY_SEED).expect("test key or signature"),
+            inner_nonce: 0,
+            chain_id: 1,
+        }
     }
 }
 
 /// Initializes a mock purpose keyring for tests. Safe to call multiple times.
 pub(crate) fn ensure_mock_purpose_keys() {
     INIT_KEYS.call_once(|| {
-        init_purpose_keyring(Arc::new(PurposeKeyring::single_epoch(PurposeKeys::well_known())));
+        init_purpose_keyring(Arc::new(PurposeKeyring::single_epoch(
+            PurposeKeys::well_known().expect("test key or signature"),
+        )));
     });
 }
 

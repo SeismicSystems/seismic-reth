@@ -110,7 +110,8 @@ async fn ml_dsa_transactions_are_redacted_on_every_rpc_surface() -> eyre::Result
     let pq_nonce = get_nonce(&client, pq_from).await;
     let pq_tx = transfer(chain_id, pq_nonce, ML_DSA_65_SIGNATURE_GAS);
     let pq_signature = pq_signer
-        .sign_hash(&<TxEip1559 as SignableTransaction<SeismicSignature>>::signature_hash(&pq_tx));
+        .sign_hash(&<TxEip1559 as SignableTransaction<SeismicSignature>>::signature_hash(&pq_tx))
+        .expect("test signature");
     let (pq_raw, pq_hash) = raw(pq_tx, SeismicSignature::MlDsa65(pq_signature.clone()));
 
     let ecdsa_nonce = get_nonce(&client, ecdsa_from).await;

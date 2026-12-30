@@ -49,7 +49,7 @@ fn assert_token_state_agrees(
 /// importer through `engine_newPayload`; the harness requires `VALID` for each of them.
 async fn assert_imported_token_fees_match_builder(kind: TokenKind) -> eyre::Result<()> {
     let mut context = TokenTestContext::new_with_importer(false, true).await?;
-    let signer = PqSigner::from_seed(&B256::random().0);
+    let signer = PqSigner::from_seed(&B256::random().0).expect("test key or signature");
     let holder = signer.address();
     let fixture = context.bootstrap(kind, holder, false).await?;
     assert_token_state_agrees(&context, &fixture, &[holder])?;
@@ -110,7 +110,7 @@ fn block_with(template: &SeismicBlock, tx: SeismicTransactionSigned) -> SealedBl
 async fn imported_block_with_invalid_token_payment_is_invalid_not_fatal() -> eyre::Result<()> {
     let kind = TokenKind::Susdc;
     let mut context = TokenTestContext::new_with_importer(false, true).await?;
-    let signer = PqSigner::from_seed(&B256::random().0);
+    let signer = PqSigner::from_seed(&B256::random().0).expect("test key or signature");
     let holder = signer.address();
     let fixture = context.bootstrap(kind, holder, false).await?;
     let funded = context.token_balance(&fixture, holder)?;
@@ -122,7 +122,7 @@ async fn imported_block_with_invalid_token_payment_is_invalid_not_fatal() -> eyr
     let before = head(importer)?;
     assert_eq!(template.header.parent_hash(), before.1);
 
-    let pauper = PqSigner::from_seed(&B256::random().0);
+    let pauper = PqSigner::from_seed(&B256::random().0).expect("test key or signature");
     let cases = [
         (
             "unaffordable registered token",
