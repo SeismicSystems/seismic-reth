@@ -1,6 +1,5 @@
 use crate::segments::Segment;
 use alloy_primitives::BlockNumber;
-use reth_codecs::Compact;
 use reth_db_api::{cursor::DbCursorRO, table::Value, tables, transaction::DbTx};
 use reth_primitives_traits::NodePrimitives;
 use reth_provider::{
@@ -16,8 +15,9 @@ pub struct Transactions;
 
 impl<Provider> Segment<Provider> for Transactions
 where
-    Provider: StaticFileProviderFactory<Primitives: NodePrimitives<SignedTx: Value + Compact>>
-        + DBProvider
+    Provider: StaticFileProviderFactory<
+            Primitives: NodePrimitives<SignedTx: Value + reth_codecs::CompactEncode>,
+        > + DBProvider
         + BlockReader,
 {
     fn segment(&self) -> StaticFileSegment {
