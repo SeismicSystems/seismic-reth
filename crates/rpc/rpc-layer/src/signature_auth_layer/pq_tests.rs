@@ -46,11 +46,11 @@ fn storage_request() -> Vec<u8> {
 
 /// Signs `body` and `nonce` as an ops request with the key derived from `seed`.
 fn sign(seed: u8, body: &[u8], nonce: &str) -> PqSignature {
-    let key = MlDsa65::signing_key_from_seed(&[seed; 32]);
+    let key = MlDsa65::signing_key_from_seed(&[seed; 32]).expect("test key or signature");
     let digest = eip712_signing_hash(body, nonce, CHAIN_ID);
     PqSignature::new(
         MlDsa65::public_key(&key).into(),
-        MlDsa65::sign(&key, digest.as_slice()).into(),
+        MlDsa65::sign(&key, digest.as_slice()).expect("test key or signature").into(),
     )
 }
 
