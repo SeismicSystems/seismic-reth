@@ -190,7 +190,8 @@ mod tests {
 
     #[test]
     fn reconciliation_removes_orphan_and_accepts_equal_length_replacement() {
-        let keyring = PurposeKeyring::single_epoch(PurposeKeys::well_known());
+        let keyring =
+            PurposeKeyring::single_epoch(PurposeKeys::well_known().expect("test key or signature"));
         reconcile_fixture(&keyring, view(102, Some(200)));
         reconcile_fixture(&keyring, view(102, None));
         assert_eq!(keyring.pending(), None);
@@ -201,7 +202,8 @@ mod tests {
 
     #[test]
     fn reconciliation_accepts_lower_head() {
-        let keyring = PurposeKeyring::single_epoch(PurposeKeys::well_known());
+        let keyring =
+            PurposeKeyring::single_epoch(PurposeKeys::well_known().expect("test key or signature"));
         reconcile_fixture(&keyring, view(200, Some(200)));
         reconcile_fixture(&keyring, view(100, None));
         assert_eq!(keyring.known_tip(), 100);
@@ -254,7 +256,9 @@ mod tests {
 
     #[tokio::test]
     async fn execution_request_fetches_without_publishing_a_schedule() {
-        let keyring = Arc::new(PurposeKeyring::single_epoch(PurposeKeys::well_known()));
+        let keyring = Arc::new(PurposeKeyring::single_epoch(
+            PurposeKeys::well_known().expect("test key or signature"),
+        ));
         for _ in 0..3 {
             assert!(execution_attempt(keyring.clone()).unwrap_err().is_retryable());
         }

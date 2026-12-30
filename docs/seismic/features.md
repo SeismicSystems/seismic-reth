@@ -96,7 +96,7 @@ For a signed read the client sets `signed_read = true` before signing. Reth veri
 
 #### 3.2 Transaction keys
 
-Reth obtains the transaction key material from the local custodian, which derives it under the `tx-io-kem-v1` purpose. Development nodes can select public test keys with `--seismic.purpose-keys-source built-in`. [Key sources](../../crates/seismic/node/src/keys_source.rs)
+Reth obtains the transaction key material from the local custodian, which derives it under the `tx-io-kem-v1` purpose. Development nodes built with `cargo build -p seismic-reth --features dev-keys` can select public test keys with `--seismic.purpose-keys-source built-in`. [Key sources](../../crates/seismic/node/src/keys_source.rs)
 
 #### 3.3 `TxSeismic` Transaction Type
 

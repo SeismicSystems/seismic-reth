@@ -42,7 +42,7 @@ impl Display for PurposeKeysSource {
 pub struct PurposeKeysArgs {
     /// Where the node sources its purpose keys. `custodian` fetches them from the key
     /// custodian's Unix socket (TEE deployments); `built-in` uses the well-known keys
-    /// built into the binary (publicly known, no confidentiality). With `built-in` the
+    /// available with `--features dev-keys` (no confidentiality). With `built-in` the
     /// `--seismic.custodian.*` flags are unused.
     #[arg(long = "seismic.purpose-keys-source", default_value_t = PurposeKeysSource::Custodian)]
     pub source: PurposeKeysSource,
@@ -64,7 +64,7 @@ pub struct CustodianArgs {
     #[arg(long = "seismic.custodian.socket", default_value = DEFAULT_CUSTODIAN_SOCKET_PATH)]
     pub socket: PathBuf,
 
-    /// How many boot-time fetch failures to tolerate before we panic.
+    /// How many boot-time fetch failures to tolerate before returning an error.
     /// Total attempts = `retries` + 1 (one initial attempt plus `retries` re-attempts).
     /// Only used with `--seismic.purpose-keys-source custodian`.
     #[arg(long = "seismic.custodian.retries", default_value_t = 5)]
