@@ -419,7 +419,6 @@ impl SeismicCompact for SeismicTxEnvelope {
 #[cfg(test)]
 mod seismic_typed_transaction_tests {
     use super::*;
-    use crate::Compact;
     use proptest::prelude::*;
     use proptest_arbitrary_interop::arb;
 
@@ -435,7 +434,7 @@ mod seismic_typed_transaction_tests {
 
             let mut buf = vec![];
             let len = field.to_compact(&mut buf);
-            let (decoded, _): (SeismicTypedTransaction, _) = Compact::from_compact(&buf, len);
+            let (decoded, _): (SeismicTypedTransaction, _) = SeismicTypedTransaction::try_from_compact(&buf, len).unwrap();
             assert_eq!(field, decoded, "maybe_generate_tests::compact");
         });
     }
@@ -499,7 +498,7 @@ mod tests {
         let encoded_size = tx.to_compact(&mut buf);
 
         // Decode from compact format
-        let (decoded_tx, _) = AlloyTxSeismic::from_compact(&buf, encoded_size);
+        let (decoded_tx, _) = AlloyTxSeismic::try_from_compact(&buf, encoded_size).unwrap();
 
         // Verify the roundtrip
         assert_eq!(tx.chain_id, decoded_tx.chain_id);
@@ -568,6 +567,41 @@ mod compact_remainder_tests {
     }
 
     #[test]
+    fn compact_preserves_previously_written_row() {
+        // Captured from the derived TxSeismic codec, with the repeated key elided.
+        let mut row = hex!("11210401010101c280800100000440").to_vec();
+        row.extend_from_slice(&[0xa5; TxSeismicElements::ENCAPSULATED_KEY_LEN]);
+        row.extend_from_slice(&hex!(
+            "017b0000000000000000000000000000000000000000000000000000000000000000000101000024"
+        ));
+        let tx = sample_tx(&[0x24]);
+        let mut encoded = Vec::new();
+        tx.to_compact(&mut encoded);
+        assert_eq!(encoded, row);
+        assert_eq!(AlloyTxSeismic::try_from_compact(&row, row.len()), Some((tx, &[][..])));
+    }
+
+    #[test]
+    fn compact_rejects_truncated_and_invalid_elements() {
+        let mut row = Vec::new();
+        sample_tx(&[]).seismic_elements.to_compact(&mut row);
+        for len in 0..row.len() {
+            assert!(TxSeismicElements::try_from_compact(&row[..len], len).is_none());
+        }
+        for (offset, byte) in [
+            (0, 255),
+            (4 + TxSeismicElements::ENCAPSULATED_KEY_LEN, 13),
+            (row.len() - 3, 9),
+            (row.len() - 1, 2),
+        ] {
+            let mut invalid = row.clone();
+            invalid[offset] = byte;
+            invalid.extend_from_slice(&[0; 32]);
+            assert!(TxSeismicElements::try_from_compact(&invalid, invalid.len()).is_none());
+        }
+    }
+
+    #[test]
     fn payment_selector_compact_is_canonical_and_preserves_remainder() {
         for selector in [
             GasPayment::Auto,
@@ -579,7 +613,7 @@ mod compact_remainder_tests {
             assert_eq!(buf, alloy_rlp::encode(selector));
             assert_eq!(len, buf.len());
             buf.extend_from_slice(b"remainder");
-            let (decoded, remainder) = GasPayment::from_compact(&buf, len);
+            let (decoded, remainder) = GasPayment::try_from_compact(&buf, len).unwrap();
             assert_eq!(decoded, selector);
             assert_eq!(remainder, b"remainder");
 
@@ -587,7 +621,7 @@ mod compact_remainder_tests {
             tx.gas_payment = selector;
             let mut buf = Vec::new();
             let len = tx.to_compact(&mut buf);
-            let (decoded, remainder) = AlloyTxSeismic::from_compact(&buf, len);
+            let (decoded, remainder) = AlloyTxSeismic::try_from_compact(&buf, len).unwrap();
             assert_eq!(decoded, tx);
             assert!(remainder.is_empty());
         }
@@ -608,19 +642,19 @@ mod compact_remainder_tests {
             "d602940000000000000000000000000000000000000000",
         ] {
             let buf = hex::decode(encoded).unwrap();
-            assert!(std::panic::catch_unwind(|| GasPayment::from_compact(&buf, buf.len())).is_err());
+            assert!(GasPayment::try_from_compact(&buf, buf.len()).is_none());
         }
     }
 
     proptest! {
-        // `AlloyTxSeismic::from_compact` must return the buffer advanced past the bytes it
+        // `AlloyTxSeismic::try_from_compact` must return the buffer advanced past the bytes it
         // consumed; previously it returned the un-advanced input. Asserting an empty remainder
         // is the regression guard.
         #[test]
         fn alloy_tx_seismic_consumes_buffer(tx in arb::<AlloyTxSeismic>()) {
             let mut buf = vec![];
             let len = tx.to_compact(&mut buf);
-            let (decoded, remainder) = AlloyTxSeismic::from_compact(&buf, len);
+            let (decoded, remainder) = AlloyTxSeismic::try_from_compact(&buf, len).unwrap();
             prop_assert_eq!(&tx, &decoded);
             prop_assert!(remainder.is_empty(), "left {} unconsumed bytes", remainder.len());
         }
@@ -629,7 +663,7 @@ mod compact_remainder_tests {
         fn tx_seismic_elements_consumes_buffer(elements in arb::<TxSeismicElements>()) {
             let mut buf = vec![];
             let len = elements.to_compact(&mut buf);
-            let (decoded, remainder) = TxSeismicElements::from_compact(&buf, len);
+            let (decoded, remainder) = TxSeismicElements::try_from_compact(&buf, len).unwrap();
             prop_assert_eq!(&elements, &decoded);
             prop_assert!(remainder.is_empty(), "left {} unconsumed bytes", remainder.len());
         }
@@ -637,7 +671,7 @@ mod compact_remainder_tests {
 
     // Roundtrip a Seismic envelope (both ML-DSA-65 and ECDSA) through the non-zstd path
     // (input < 32 bytes) and assert the whole buffer is consumed — exercises
-    // `AlloyTxSeismic::from_compact` via the envelope decoder.
+    // `AlloyTxSeismic::try_from_compact` via the envelope decoder.
     #[test]
     fn seismic_envelope_consumes_buffer() {
         let signatures = [
@@ -655,13 +689,11 @@ mod compact_remainder_tests {
             ] {
                 let mut tx = sample_tx(&[0x24]);
                 tx.gas_payment = gas_payment;
-                let envelope = SeismicTxEnvelope::Seismic(SeismicSigned::new_unhashed(
-                    tx,
-                    signature.clone(),
-                ));
+                let envelope =
+                    SeismicTxEnvelope::Seismic(SeismicSigned::new_unhashed(tx, signature.clone()));
                 let mut buf = BytesMut::new();
-                let len = Compact::to_compact(&envelope, &mut buf);
-                let (decoded, remainder) = <SeismicTxEnvelope as Compact>::from_compact(&buf, len);
+                let len = envelope.to_compact(&mut buf);
+                let (decoded, remainder) = SeismicTxEnvelope::try_from_compact(&buf, len).unwrap();
                 assert_eq!(envelope, decoded);
                 assert!(remainder.is_empty(), "left {} unconsumed bytes", remainder.len());
             }

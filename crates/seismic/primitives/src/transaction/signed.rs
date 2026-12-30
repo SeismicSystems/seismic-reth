@@ -650,7 +650,7 @@ mod tests {
     use alloy_primitives::{aliases::U96, hex, Signature, U256};
     use proptest::proptest;
     use proptest_arbitrary_interop::arb;
-    use reth_codecs::Compact;
+    use reth_codecs::{alloy::transaction::SeismicCompact, CompactEncode};
     use seismic_revm::transaction::abstraction::SeismicTxTr;
 
     #[test]
@@ -839,11 +839,13 @@ mod tests {
                     let envelope = SeismicTxEnvelope::try_from(signed.clone()).unwrap();
                     assert_eq!(SeismicTransactionSigned::from(envelope.clone()), signed);
                     let mut compact = Vec::new();
-                    let len = signed.to_compact(&mut compact);
-                    let (decoded, _) = SeismicTransactionSigned::from_compact(&compact, len);
+                    let len = signed.encode_compact(&mut compact);
+                    let (decoded, _) =
+                        SeismicTransactionSigned::try_from_compact(&compact, len).unwrap();
                     assert_eq!(decoded, signed);
                     assert_eq!(*decoded.tx_hash(), expected_hash);
-                    let (decoded_envelope, _) = SeismicTxEnvelope::from_compact(&compact, len);
+                    let (decoded_envelope, _) =
+                        SeismicTxEnvelope::try_from_compact(&compact, len).unwrap();
                     assert_eq!(decoded_envelope, envelope);
                     let raw = signed.encoded_2718();
                     let decoded =
@@ -908,7 +910,7 @@ mod tests {
         #[test]
         fn test_roundtrip_compact_encode_envelope(reth_tx in arb::<SeismicTransactionSigned>()) {
             let mut expected_buf = Vec::<u8>::new();
-            let expected_len = reth_tx.to_compact(&mut expected_buf);
+            let expected_len = reth_tx.encode_compact(&mut expected_buf);
 
             let mut actual_but  = Vec::<u8>::new();
             let alloy_tx = SeismicTxEnvelope::<TxEip4844>::try_from(reth_tx).unwrap();
@@ -921,9 +923,9 @@ mod tests {
         #[test]
         fn test_roundtrip_compact_decode_envelope(reth_tx in arb::<SeismicTransactionSigned>()) {
             let mut buf = Vec::<u8>::new();
-            let len = reth_tx.to_compact(&mut buf);
+            let len = reth_tx.encode_compact(&mut buf);
 
-            let (actual_tx, _) = SeismicTxEnvelope::<TxEip4844>::from_compact(&buf, len);
+            let (actual_tx, _) = SeismicTxEnvelope::<TxEip4844>::try_from_compact(&buf, len).unwrap();
             let expected_tx = SeismicTxEnvelope::<TxEip4844>::try_from(reth_tx).unwrap();
 
             assert_eq!(actual_tx, expected_tx);
