@@ -411,8 +411,7 @@ where
                 }
             }
 
-            if needs_nonce {
-                let nonce = nonce.expect("nonce is required when needs_nonce is true");
+            if let Some(nonce) = nonce {
                 let nonce_value = match nonce.parse::<u64>() {
                     Ok(value) => value,
                     Err(_) => {
@@ -431,7 +430,10 @@ where
                         &format!("Invalid nonce: expected {expected}"),
                     ));
                 }
-                nonces.insert(recovered_address, expected + 1);
+                let Some(next) = expected.checked_add(1) else {
+                    return Ok(error_response(StatusCode::UNAUTHORIZED, "Nonce exhausted"));
+                };
+                nonces.insert(recovered_address, next);
             }
 
             // Forward the request.
@@ -455,10 +457,9 @@ fn extract_header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
 }
 
 fn error_response(status: StatusCode, message: &str) -> HttpResponse {
-    Response::builder()
-        .status(status)
-        .body(HttpBody::new(message.to_string()))
-        .expect("building error response should not fail")
+    let mut response = Response::new(HttpBody::new(message.to_string()));
+    *response.status_mut() = status;
+    response
 }
 
 fn read_unpoisoned<T>(lock: &RwLock<T>) -> std::sync::RwLockReadGuard<'_, T> {

@@ -196,7 +196,7 @@ macro_rules! impl_compression_for_compact {
                 type Compressed = Vec<u8>;
 
                 fn compress_to_buf<B: bytes::BufMut + AsMut<[u8]>>(&self, buf: &mut B) {
-                    let _ = Compact::to_compact(self, buf);
+                    let _ = reth_codecs::CompactEncode::encode_compact(self, buf);
                 }
             }
 
