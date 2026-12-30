@@ -91,7 +91,7 @@ where
         + DatabaseProviderFactory<
             Provider: StaticFileProviderFactory<
                 Primitives: NodePrimitives<
-                    SignedTx: Value + Compact,
+                    SignedTx: Value + reth_codecs::CompactEncode,
                     BlockHeader: Value + Compact,
                     Receipt: Value + Compact,
                 >,
