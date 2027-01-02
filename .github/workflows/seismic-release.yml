@@ -44,9 +44,9 @@ on:
     inputs:
       channel:
         description: >-
-          Release channel to publish to. `nightly` (the default) is the regular
-          nightly. Any other name publishes a rolling pre-release under that
-          name and leaves the nightly alone.
+          Keep nightly for the regular release. For a rolling prerelease, choose
+          a lowercase channel distinct from branch names and existing releases,
+          for example pqc-build for the pqc branch.
         required: false
         default: nightly
         type: string
@@ -85,11 +85,34 @@ jobs:
       # owns: versions (`v*`) and the pinned nightlies that pruning deletes
       # (anything containing `nightly`).
       - name: Validate channel
-        if: ${{ env.CHANNEL != 'nightly' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
+          # Actions compares strings case-insensitively. Only the exact spelling is reserved.
+          if [[ ${CHANNEL} == nightly ]]; then
+            exit 0
+          fi
           if [[ ! ${CHANNEL} =~ ^[a-z0-9][a-z0-9-]*$ || ${CHANNEL} == v[0-9]* || ${CHANNEL} == *nightly* ]]; then
             echo "::error::invalid release channel '${CHANNEL}'"
             exit 1
+          fi
+
+          # Keep short refs unambiguous for contributors and CI.
+          if git show-ref --verify --quiet "refs/heads/$CHANNEL" ||
+             git show-ref --verify --quiet "refs/remotes/origin/$CHANNEL"; then
+            echo "::error::release channel '$CHANNEL' matches a branch. Use a distinct name such as pqc-build."
+            exit 1
+          fi
+
+          # The checkout includes every tag. Only move a tag previously published
+          # as a rolling channel, even if a historical tag passes the name check.
+          existing=$(git tag --list "$CHANNEL")
+          if [[ -n $existing ]]; then
+            if ! name=$(gh release view "$CHANNEL" --json isPrerelease,name --jq 'select(.isPrerelease) | .name') ||
+               [[ $name != "$CHANNEL ("*")" ]]; then
+              echo "::error::existing tag '$CHANNEL' is not a rolling channel"
+              exit 1
+            fi
           fi
 
       - name: Compute release name and tag
