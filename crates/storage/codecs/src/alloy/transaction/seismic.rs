@@ -382,8 +382,12 @@ pub fn decode_seismic_transaction(
     buf: &[u8],
 ) -> Option<(SeismicTypedTransaction, SeismicSignature, &[u8])> {
     let (&flags, buf) = buf.split_first()?;
+    // Only parity, transaction type and compression occupy the low four bits.
+    if flags & 0xf0 != 0 {
+        return None
+    }
     let (signature, buf) = SeismicSignature::try_from_compact(buf, usize::from(flags & 1))?;
-    let ty = usize::from(flags >> 1);
+    let ty = usize::from((flags >> 1) & 3);
     let (tx, tail) = if flags & 8 == 0 {
         SeismicTypedTransaction::try_from_compact(buf, ty)?
     } else {
@@ -391,7 +395,7 @@ pub fn decode_seismic_transaction(
         let tx = std::panic::catch_unwind(|| {
             reth_zstd_compressors::TRANSACTION_DECOMPRESSOR.with(|d| {
                 let mut d = d.try_borrow_mut().ok()?;
-                let (tx, _) = SeismicTypedTransaction::try_from_compact(d.decompress(buf), ty & 3)?;
+                let (tx, _) = SeismicTypedTransaction::try_from_compact(d.decompress(buf), ty)?;
                 Some(tx)
             })
         })
