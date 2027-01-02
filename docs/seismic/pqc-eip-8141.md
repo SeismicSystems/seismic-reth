@@ -50,7 +50,7 @@ Why not now:
   `TxSignatureScheme` alias with its length constants, but ML-DSA-65 is also named concretely
   outside it: throughout seismic-alloy (`SeismicSignature::MlDsa65`, `ML_DSA_65_SCHEME_ID`,
   `ML_DSA_65_SIGNATURE_GAS`, the `"ml-dsa-65"` JSON scheme name) and in about 15 seismic-reth
-  source files (Compact tag, RPC, txpool, tests). Precompile `0x6B` is bound to ML-DSA-65 and
+  source files (Compact tag, RPC, txpool, tests). Precompile `0x70` is bound to ML-DSA-65 and
   its key and signature widths. Adding or replacing a scheme therefore needs a new wire scheme
   id, Compact tag and enum variant with their call sites, and a new precompile address.
 - **Per-transaction gas:** `SeismicSignature::intrinsic_gas()` charges `0` for ECDSA (`21,000`
@@ -62,13 +62,13 @@ Why not now:
   and simulations meter the same ciphertext. The EVM refuses signature gas on any other
   transaction type, or with an authorization list
   (`InvalidTransaction::PqSignatureNotSupported`).
-- **Precompile `0x6B`:** accepts `public_key ‖ signature ‖ 32-byte digest` and costs a
+- **Precompile `0x70`:** accepts `public_key ‖ signature ‖ 32-byte digest` and costs a
   provisional 12,000 gas. It returns a 32-byte word containing `1` for a valid signature and
   `0` for invalid signatures or malformed input. Insufficient gas fails the call.
 
 ## How 8141 accounts would map onto this
 
-An 8141 account's VERIFY frame would compute its signing hash and `STATICCALL` `0x6B` with the
+An 8141 account's VERIFY frame would compute its signing hash and `STATICCALL` `0x70` with the
 account's public key, the signature from the frame data, and that hash. The transaction envelope
 itself carries no signature, so most of the native machinery stays untouched.
 
@@ -86,8 +86,8 @@ Points to settle when we implement it:
 3. **Scheme agility after launch.** Native envelopes carry a 1-byte scheme identifier (`0x01`
    for ML-DSA-65), which makes adding a future native PQ scheme (e.g., `0x02`) straightforward
    at a fork boundary without adding a new transaction type. For smart contracts, accounts
-   depend on `0x6B` verifying one fixed scheme, so a new scheme still needs a new precompile
-   address rather than changing `0x6B`.
+   depend on `0x70` verifying one fixed scheme, so a new scheme still needs a new precompile
+   address rather than changing `0x70`.
 4. **Encrypted calldata.** 8141 frames have no `encapsulated_key`. Shielded 8141 transactions
    need either a Seismic frame variant or a rule for encrypting frame data. Until then, shielded
    writes stay on `0x4A` (supported for both ML-DSA-65 and ECDSA).

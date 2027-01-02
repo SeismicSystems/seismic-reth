@@ -59,7 +59,7 @@ The pool and block execution meter a shielded (`0x4A`) transaction on its signed
 - Start a prelaunch PQ node with a fresh data directory. The new [Compact signature format](../../crates/storage/codecs/src/alloy/transaction/seismic_signature.rs) adds a scheme tag. This stack provides no migration for existing pre-PQ transaction rows.
 - The [GCP ops proxy template](https://github.com/SeismicSystems/deploy/blob/96da21f03667db84ed7dc6f20d009bd7cadabd4c/deploy_gcp/templates/nginx.conf#L86) uses the nginx default of 8 KiB per header field. Allow at least 16 KiB per field for the 10,522-character `X-Signature` value before enabling PQ ops requests. [nginx buffer limits](https://nginx.org/en/docs/http/ngx_http_core_module.html#large_client_header_buffers)
 - Reth consumes purpose keys through custodian IPC. The join protocol depends on the deployed enclave services. [Enclave #323](https://github.com/SeismicSystems/enclave/pull/323) introduces v2 root wrapping with an ephemeral ML-KEM key. Earlier ECDH peers require a coordinated upgrade.
-- Transaction signing, precompile `0x6B` and ops authentication all use an empty FIPS 204 context, so there is no domain separation between them at the signature layer.
+- Transaction signing, precompile `0x70` and ops authentication all use an empty FIPS 204 context, so there is no domain separation between them at the signature layer.
 
 ## Follow-up on `cdai__pqc-codex`
 
@@ -73,7 +73,7 @@ The findings below describe the original `cdai__pqc` commits. The follow-up bran
 | Signatures and read ingress | Raw and typed SDK signing use the node's digest for each message version. The parser validates the fields and only exposes a sender after verification. Native recovery and wallet signing enforce the supported types. The typed signed-read limit includes the key, signature and envelope overhead. Single-transaction raw RPC requires complete consumption. |
 | Rust provider | The wallet estimates transparent writes with a signed, call-only Seismic request carrying the actual sender and value. Empty-input reads receive the client’s response key and freshness metadata. EIP-2930 access lists survive transparent transaction signing. The Seismic pool and EVM deliberately ignore them for charging and warming. |
 | Storage and secrets | Seismic transaction reads use only `try_from_compact`. Malformed signatures, truncated Seismic fields and invalid scheme/type pairs return decode errors. Shared static-file writers require only `CompactEncode`. Transient IPC frames and the expanded KEM private-key output have zeroizing owners. The production deterministic encapsulation FFI was removed. |
-| Nonce and precompile | Both SDK paths encode the AEAD nonce as a minimal RLP integer and retain the fixed-width GCM IV. Precompile `0x6B` returns a zero word for malformed input at the normal flat cost. |
+| Nonce and precompile | Both SDK paths encode the AEAD nonce as a minimal RLP integer and retain the fixed-width GCM IV. Precompile `0x70` returns a zero word for malformed input at the normal flat cost. |
 
 The precompile price and throughput estimates remain provisional. Hardware attestation and multi-validator consensus need separate validation.
 
@@ -112,5 +112,5 @@ The native transaction path verifies a PQ signature before accepting the sender 
 - ML-DSA-65 transaction signing uses pure ML-DSA over the 32-byte chain signing digest, with hedged signing and an empty context ([FIPS 204](https://csrc.nist.gov/pubs/fips/204/final)). Re-signing identical fields can change the transaction hash; persist signed bytes for rebroadcast.
 - Summit finality, peer identity, and Intel attestation retain their classical trust assumptions. For root transfer, see the [enclave service version](#known-limitations-and-open-decisions).
 - The dev governance address is `0xbe4E8867456Df63A917746fA59246636095791Ff`. The previous one, `0xd412c5Ecd343e264381fF15aFC0aD78a67B79F35`, stays funded with the same balance. The pinned dev-genesis hash is `0x97de9c7f558a4308f5856e6154674834280d4b9f253ba5b5fa66fa280bd88683`, and its test passes.
-- Precompile `0x6B` checks the 12,000-gas budget and returns a 32-byte word (`1` for valid, `0` for invalid signature or malformed input; insufficient gas fails the call).
+- Precompile `0x70` checks the 12,000-gas budget and returns a 32-byte word (`1` for valid, `0` for invalid signature or malformed input; insufficient gas fails the call).
 - The `84,176` surcharge prices ML-DSA-65 signature bytes (`16` gas/byte) even on failure paths that reach execution. Reth's default 128 KiB pool limit counts the whole envelope. The hex ops signature alone occupies 10,522 characters, so ops ingress proxies must accommodate a header larger than 8 KiB (at least 16 KiB).
