@@ -1,16 +1,18 @@
 //! Offline, transaction-based fixtures using real SUSDC and `HypERC20` creation bytecode.
 
 use super::{
-    e2e::{ensure_mock_purpose_keys, seismic_payload_attributes, test_chain_spec, SeismicTestNode},
+    e2e::{
+        ensure_mock_purpose_keys, seismic_payload_attributes, test_chain_spec, SeismicTestNode,
+        Wallet,
+    },
     rpc::get_nonce,
 };
-use alloy_consensus::{BlockHeader, SignableTransaction, TxLegacy};
+use alloy_consensus::{BlockHeader, SignableTransaction, TxEip2930};
 use alloy_eips::eip2718::{Decodable2718, Encodable2718};
+use alloy_network::TxSigner;
 use alloy_primitives::{address, hex, keccak256, Address, Bytes, TxKind, B256, U256};
 use alloy_rpc_types::Block;
 use alloy_rpc_types_engine::PayloadStatus;
-use alloy_signer::SignerSync;
-use alloy_signer_local::PrivateKeySigner;
 use alloy_sol_types::{sol, SolCall, SolValue};
 use jsonrpsee::{
     core::client::ClientT,
@@ -18,7 +20,6 @@ use jsonrpsee::{
     rpc_params,
 };
 use reth_chainspec::make_genesis_header;
-use reth_e2e_test_utils::wallet::Wallet;
 use reth_payload_primitives::PayloadTypes;
 use reth_primitives_traits::{SealedBlock, SealedHeader};
 use reth_provider::StateProviderFactory;
@@ -29,7 +30,8 @@ use reth_seismic_rpc::ext::EthApiOverrideClient;
 use reth_seismic_test_utils::{get_unsigned_seismic_tx_request, sign_tx};
 use reth_tasks::TaskManager;
 use reth_transaction_pool::TransactionPool;
-use seismic_alloy_consensus::GasPayment;
+use seismic_alloy_consensus::{GasPayment, SeismicTxEnvelope};
+use seismic_alloy_network::wallet::PqSigner;
 use seismic_revm::gas_token_registry::GAS_TOKEN_REGISTRY;
 use std::{sync::Arc, time::Duration};
 
@@ -133,6 +135,7 @@ impl TokenTestContext {
                 seismic_payload_attributes,
             ))
             .await??;
+        let wallet = Wallet::default().with_chain_id(wallet.chain_id);
         let importer = with_importer.then(|| nodes.pop().unwrap());
         let node = nodes.pop().unwrap();
         let client = HttpClientBuilder::default().build(node.rpc_url())?;
@@ -286,15 +289,15 @@ impl TokenTestContext {
         self.receipt(hash).await
     }
 
-    /// Sign an owner/wallet legacy transaction at the given gas price without submitting it.
+    /// Sign an owner/wallet EIP-2930 transaction at the given gas price without submitting it.
     pub(crate) async fn signed_native_transaction(
         &self,
         to: TxKind,
         input: Bytes,
         gas_price: u128,
     ) -> eyre::Result<Bytes> {
-        let tx = TxLegacy {
-            chain_id: Some(self.wallet.chain_id),
+        let mut tx = TxEip2930 {
+            chain_id: self.wallet.chain_id,
             nonce: get_nonce(&self.client, self.wallet.inner.address()).await,
             gas_price,
             gas_limit: 6_000_000,
@@ -302,8 +305,8 @@ impl TokenTestContext {
             input,
             ..Default::default()
         };
-        let signature = self.wallet.inner.sign_hash_sync(&tx.signature_hash())?;
-        Ok(tx.into_signed(signature).encoded_2718().into())
+        let signature = self.wallet.inner.sign_transaction(&mut tx).await?;
+        Ok(SeismicTxEnvelope::from(tx.into_signed(signature)).encoded_2718().into())
     }
 
     pub(crate) async fn native_transaction(
@@ -325,7 +328,7 @@ impl TokenTestContext {
     /// anchored to the latest block, without submitting it anywhere.
     pub(crate) async fn signed_seismic_transaction(
         &self,
-        signer: &PrivateKeySigner,
+        signer: &PqSigner,
         to: Address,
         plaintext: Bytes,
         payment: GasPayment,
@@ -337,7 +340,7 @@ impl TokenTestContext {
     /// [`Self::signed_seismic_transaction`] at an explicit nonce, for pending sequences.
     pub(crate) async fn signed_seismic_transaction_at(
         &self,
-        signer: &PrivateKeySigner,
+        signer: &PqSigner,
         nonce: u64,
         to: Address,
         plaintext: Bytes,
@@ -359,7 +362,7 @@ impl TokenTestContext {
 
     pub(crate) async fn seismic_transaction(
         &mut self,
-        signer: &PrivateKeySigner,
+        signer: &PqSigner,
         to: Address,
         plaintext: Bytes,
         payment: GasPayment,

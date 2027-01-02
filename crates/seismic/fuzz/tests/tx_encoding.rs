@@ -9,7 +9,7 @@
 use alloy_eips::eip2718::{Decodable2718, Encodable2718};
 use proptest::prelude::*;
 use proptest_arbitrary_interop::arb;
-use reth_codecs::Compact;
+use reth_codecs::CompactEncode;
 use reth_seismic_primitives::SeismicTransactionSigned;
 
 proptest! {
@@ -28,7 +28,7 @@ proptest! {
     }
 
     /// Roundtrip through EIP-2718 encoding: encode then decode must match.
-    /// Covers all tx types including EIP-4844.
+    /// Covers every transaction type Seismic accepts.
     #[test]
     fn tx_roundtrip_2718(tx in arb::<SeismicTransactionSigned>()) {
         let mut encoded = Vec::new();
@@ -52,13 +52,13 @@ proptest! {
     }
 
     /// Roundtrip through `Compact` codec (exercises zstd compression).
-    /// Covers all tx types including EIP-4844.
+    /// Covers every transaction type Seismic accepts.
     #[test]
     fn tx_roundtrip_compact(tx in arb::<SeismicTransactionSigned>()) {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let mut buf = Vec::new();
-            let len = tx.to_compact(&mut buf);
-            let (decoded, _) = SeismicTransactionSigned::from_compact(&buf, len);
+            let len = tx.encode_compact(&mut buf);
+            let (decoded, _) = SeismicTransactionSigned::try_from_compact(&buf, len).unwrap();
             decoded
         }));
 
@@ -72,20 +72,9 @@ proptest! {
         }
     }
 
-    /// Feed arbitrary bytes into `Compact` decoder via direct `from_compact` call.
-    /// Panics on malformed zstd frames (`zstd-compressors/src/lib.rs:109`) and
-    /// short signatures (`signature.rs:18`). This direct call isn't used in
-    /// production — every DB read goes through `Decompress::decompress` which
-    /// wraps `from_compact` in `catch_unwind` and returns `DatabaseError::Decode`.
-    /// See `db_corruption.rs` for the production path test.
+    /// Arbitrary database rows must not unwind through the fallible boundary.
     #[test]
-    #[should_panic]
-    fn tx_compact_decode_arbitrary_bytes_panics_on_corrupt_data(data in proptest::collection::vec(any::<u8>(), 0..4096)) {
-        let result = std::panic::catch_unwind(|| {
-            for len in [0, 1, 2, 3, 0x4A] {
-                let _ = SeismicTransactionSigned::from_compact(&data, len);
-            }
-        });
-        prop_assert!(result.is_ok(), "PANIC during compact decode — this is a security bug");
+    fn tx_compact_decode_arbitrary_bytes(data in proptest::collection::vec(any::<u8>(), 0..4096)) {
+        let _ = SeismicTransactionSigned::try_from_compact(&data, data.len());
     }
 }

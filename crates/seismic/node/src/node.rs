@@ -354,9 +354,14 @@ where
     <EthB::EthApi as reth_rpc_eth_api::EthApiTypes>::Error: Send + Sync + 'static,
     jsonrpsee::types::ErrorObject<'static>:
         From<<EthB::EthApi as reth_rpc_eth_api::EthApiTypes>::Error>,
+    <EthB::EthApi as reth_rpc_eth_api::EthApiTypes>::NetworkTypes:
+        reth_rpc_eth_api::RpcTypes<
+            TransactionResponse = alloy_rpc_types_eth::Transaction<SeismicTxEnvelope>,
+        >,
     <<EthB::EthApi as reth_rpc_eth_api::EthApiTypes>::NetworkTypes as reth_rpc_eth_api::RpcTypes>::TransactionRequest:
         From<alloy_rpc_types::TransactionRequest>
             + From<seismic_alloy_rpc_types::SeismicTransactionRequest>
+            + From<(seismic_alloy_rpc_types::SeismicTransactionRequest, u64, Option<revm::primitives::Bytes>)>
             + AsRef<alloy_rpc_types::TransactionRequest>
             + Send
             + Sync
@@ -458,9 +463,14 @@ where
     <EthB::EthApi as reth_rpc_eth_api::EthApiTypes>::Error: Send + Sync + 'static,
     jsonrpsee::types::ErrorObject<'static>:
         From<<EthB::EthApi as reth_rpc_eth_api::EthApiTypes>::Error>,
+    <EthB::EthApi as reth_rpc_eth_api::EthApiTypes>::NetworkTypes:
+        reth_rpc_eth_api::RpcTypes<
+            TransactionResponse = alloy_rpc_types_eth::Transaction<SeismicTxEnvelope>,
+        >,
     <<EthB::EthApi as reth_rpc_eth_api::EthApiTypes>::NetworkTypes as reth_rpc_eth_api::RpcTypes>::TransactionRequest:
         From<alloy_rpc_types::TransactionRequest>
             + From<seismic_alloy_rpc_types::SeismicTransactionRequest>
+            + From<(seismic_alloy_rpc_types::SeismicTransactionRequest, u64, Option<revm::primitives::Bytes>)>
             + AsRef<alloy_rpc_types::TransactionRequest>
             + Send
             + Sync
@@ -489,9 +499,14 @@ where
     <EthB::EthApi as reth_rpc_eth_api::EthApiTypes>::Error: Send + Sync + 'static,
     jsonrpsee::types::ErrorObject<'static>:
         From<<EthB::EthApi as reth_rpc_eth_api::EthApiTypes>::Error>,
+    <EthB::EthApi as reth_rpc_eth_api::EthApiTypes>::NetworkTypes:
+        reth_rpc_eth_api::RpcTypes<
+            TransactionResponse = alloy_rpc_types_eth::Transaction<SeismicTxEnvelope>,
+        >,
     <<EthB::EthApi as reth_rpc_eth_api::EthApiTypes>::NetworkTypes as reth_rpc_eth_api::RpcTypes>::TransactionRequest:
         From<alloy_rpc_types::TransactionRequest>
             + From<seismic_alloy_rpc_types::SeismicTransactionRequest>
+            + From<(seismic_alloy_rpc_types::SeismicTransactionRequest, u64, Option<revm::primitives::Bytes>)>
             + AsRef<alloy_rpc_types::TransactionRequest>
             + Send
             + Sync
@@ -920,7 +935,7 @@ mod tests {
         }
 
         let keyring = Arc::new(reth_seismic_keys::PurposeKeyring::single_epoch(
-            alloy_seismic_evm::PurposeKeys::well_known(),
+            alloy_seismic_evm::PurposeKeys::well_known().expect("test key or signature"),
         ));
         let spec = reth_seismic_chainspec::SEISMIC_DEV.clone();
 

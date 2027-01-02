@@ -9,17 +9,17 @@ use crate::common::{
     e2e::{ensure_mock_purpose_keys, setup},
     rpc::get_nonce,
 };
-use alloy_consensus::TxEnvelope;
 use alloy_eips::eip2718::Encodable2718;
-use alloy_network::{EthereumWallet, TransactionBuilder};
 use alloy_primitives::{Address, Bytes, TxKind, B256, U256};
 use alloy_rpc_types::{Block, TransactionInput, TransactionRequest};
-use alloy_signer_local::PrivateKeySigner;
 use core::str::FromStr;
 use jsonrpsee::{core::client::ClientT, http_client::HttpClientBuilder, rpc_params};
 use rand::{rngs::SmallRng, Rng, SeedableRng};
 use reth_seismic_rpc::ext::EthApiOverrideClient;
-use reth_seismic_test_utils::get_signed_seismic_tx_bytes;
+use reth_seismic_test_utils::{get_signed_seismic_tx_bytes, sign_tx};
+use seismic_alloy_network::wallet::PqSigner;
+use seismic_crypto::pq::{SignatureScheme, TxSignatureScheme};
+use seismic_revm::handler::TX_SIGNATURE_GAS;
 use tracing::{info, trace};
 
 /// Number of random payloads per fuzz batch
@@ -59,7 +59,7 @@ async fn assert_rejected(client: &jsonrpsee::http_client::HttpClient, raw: Bytes
 /// Builds a signed EIP-1559 transaction with sensible defaults, then applies
 /// field-level overrides so callers can target individual validation paths.
 async fn build_signed_1559(
-    wallet: &EthereumWallet,
+    wallet: &PqSigner,
     nonce: u64,
     chain_id: u64,
     overrides: TransactionRequest,
@@ -67,7 +67,7 @@ async fn build_signed_1559(
     let mut tx = TransactionRequest {
         nonce: Some(nonce),
         chain_id: Some(chain_id),
-        gas: Some(21_000),
+        gas: Some(21_000 + TX_SIGNATURE_GAS),
         max_fee_per_gas: Some(20_000_000_000u128),
         max_priority_fee_per_gas: Some(1_000_000_000u128),
         to: Some(TxKind::Call(Address::ZERO)),
@@ -95,8 +95,7 @@ async fn build_signed_1559(
         tx.input = overrides.input;
     }
 
-    let envelope = tx.build(wallet).await.expect("Failed to build tx");
-    TxEnvelope::encoded_2718(&envelope).into()
+    sign_tx(wallet.clone(), tx.into()).await.encoded_2718().into()
 }
 
 /// Replaces the last `n` bytes of `src` using a per-byte transform.
@@ -161,7 +160,7 @@ async fn send_malformed_raw_bytes(
 // Tests validation of gas limits, fee parameters, value, and nonce bounds.
 async fn send_adversarial_eip1559_txs(
     client: &jsonrpsee::http_client::HttpClient,
-    eth_wallet: &EthereumWallet,
+    eth_wallet: &PqSigner,
     addr: Address,
     chain_id: u64,
     rng: &mut SmallRng,
@@ -268,11 +267,11 @@ async fn send_adversarial_eip1559_txs(
 // Sends hardcoded and randomly-generated adversarial seismic transactions.
 // Tests encryption metadata, block-hash validation, and calldata handling.
 //
-// TODO: add cases that corrupt seismic-specific fields (encryption_pubkey,
+// TODO: add cases that corrupt seismic-specific fields (encapsulated_key,
 // encryption_nonce) post-encoding, similar to the signature corruption approach.
 async fn send_adversarial_seismic_txs(
     client: &jsonrpsee::http_client::HttpClient,
-    signer: &PrivateKeySigner,
+    signer: &PqSigner,
     addr: Address,
     chain_id: u64,
     rng: &mut SmallRng,
@@ -430,11 +429,11 @@ async fn send_adversarial_seismic_txs(
 }
 
 // Builds valid signed transactions, then corrupts parts of their signatures.
-// Tests ecrecover / signer-recovery resilience for both EIP-1559 and seismic txs.
+// Tests signature-verification resilience for both EIP-1559 and seismic txs.
 async fn send_signature_corrupted_txs(
     client: &jsonrpsee::http_client::HttpClient,
-    eth_wallet: &EthereumWallet,
-    signer: &PrivateKeySigner,
+    eth_wallet: &PqSigner,
+    signer: &PqSigner,
     addr: Address,
     chain_id: u64,
     rng: &mut SmallRng,
@@ -445,16 +444,18 @@ async fn send_signature_corrupted_txs(
     let valid_bytes =
         build_signed_1559(eth_wallet, nonce, chain_id, Default::default()).await.to_vec();
 
-    // corrupt last byte (part of signature s value)
+    // The signature is the last field of the encoding.
+    let signature_len = TxSignatureScheme::SIGNATURE_LEN;
+    // corrupt last byte of the signature
     send_raw(client, corrupt_last_n(&valid_bytes, 1, |b| b ^ 0xFF)).await;
-    // randomize entire s value
+    // randomize the end of the signature
     send_raw(client, corrupt_tail_random(&valid_bytes, 32, rng)).await;
-    // randomize entire r + s
-    send_raw(client, corrupt_tail_random(&valid_bytes, 64, rng)).await;
+    // randomize the entire signature
+    send_raw(client, corrupt_tail_random(&valid_bytes, signature_len, rng)).await;
     // zero out the entire signature
-    send_raw(client, corrupt_last_n(&valid_bytes, 65, |_| 0x00)).await;
+    send_raw(client, corrupt_last_n(&valid_bytes, signature_len, |_| 0x00)).await;
     // all-0xFF signature
-    send_raw(client, corrupt_last_n(&valid_bytes, 65, |_| 0xFF)).await;
+    send_raw(client, corrupt_last_n(&valid_bytes, signature_len, |_| 0xFF)).await;
 
     let seismic_bytes = get_signed_seismic_tx_bytes(
         signer,
@@ -469,15 +470,15 @@ async fn send_signature_corrupted_txs(
 
     // corrupt last byte of seismic tx signature
     send_raw(client, corrupt_last_n(&seismic_bytes, 1, |b| b ^ 0xFF)).await;
-    // randomize seismic r + s
-    send_raw(client, corrupt_tail_random(&seismic_bytes, 64, rng)).await;
+    // randomize the entire seismic tx signature
+    send_raw(client, corrupt_tail_random(&seismic_bytes, signature_len, rng)).await;
 
     // random single-byte signature corruption across many txs
     for _ in 0..RANDOM_CASES {
         let raw = build_signed_1559(eth_wallet, rng.random(), chain_id, Default::default()).await;
         let mut bytes = raw.to_vec();
         let len = bytes.len();
-        let offset = rng.random_range(len.saturating_sub(65)..len);
+        let offset = rng.random_range(len.saturating_sub(signature_len)..len);
         bytes[offset] = rng.random();
         send_raw(client, Bytes::from(bytes)).await;
     }
@@ -507,7 +508,7 @@ async fn fuzz_adversarial_transactions() {
     info!(%seed, "RNG seed — re-run with FUZZ_SEED={seed} to reproduce");
     let mut rng = SmallRng::seed_from_u64(seed);
 
-    let eth_wallet: EthereumWallet = wallet.inner.clone().into();
+    let eth_wallet = wallet.inner.clone();
     let addr = wallet.inner.address();
 
     send_malformed_raw_bytes(&client, addr, &mut rng).await;

@@ -3,20 +3,25 @@
 
 mod common;
 
-use crate::common::e2e::{ensure_mock_purpose_keys, setup, test_chain_spec, TEST_WALLET_BALANCE};
-use alloy_consensus::{SignableTransaction, TxLegacy};
+use crate::common::e2e::{
+    ensure_mock_purpose_keys, setup, test_chain_spec, Wallet, TEST_WALLET_BALANCE,
+};
+use alloy_consensus::{SignableTransaction, TxEip2930};
 use alloy_eips::eip2718::Encodable2718;
+use alloy_network::TxSigner;
 use alloy_primitives::{address, Address, Bytes, TxKind, B256, U256};
 use alloy_rpc_types::Block;
-use alloy_signer::SignerSync;
 use alloy_sol_types::{sol, SolCall};
 use jsonrpsee::{core::client::ClientT, http_client::HttpClientBuilder, rpc_params};
 use reth_chainspec::make_genesis_header;
-use reth_e2e_test_utils::wallet::Wallet;
 use reth_provider::StateProviderFactory;
 use reth_seismic_chainspec::SEISMIC_DEV;
 use reth_seismic_rpc::ext::EthApiOverrideClient;
-use seismic_revm::gas_token_registry::{GAS_TOKEN_REGISTRY, TOKEN_COUNT_SLOT};
+use seismic_alloy_consensus::SeismicTxEnvelope;
+use seismic_revm::{
+    gas_token_registry::{GAS_TOKEN_REGISTRY, TOKEN_COUNT_SLOT},
+    handler::TX_SIGNATURE_GAS,
+};
 
 sol! {
     function transferOwnership(address newOwner);
@@ -57,20 +62,20 @@ async fn e2e_wallet_can_administer_the_registry_from_genesis() -> eyre::Result<(
     // Exercise an owner-only method through a signed native-funded transaction.
     // There is no impersonation, builder invocation, or post-startup state override.
     let next_owner = Address::with_last_byte(0xee);
-    let tx = TxLegacy {
-        chain_id: Some(wallet.chain_id),
+    let mut tx = TxEip2930 {
+        chain_id: wallet.chain_id,
         nonce: 0,
         gas_price: 20_000_000_000,
-        gas_limit: 100_000,
+        gas_limit: 100_000 + TX_SIGNATURE_GAS,
         to: TxKind::Call(GAS_TOKEN_REGISTRY),
         input: transferOwnershipCall { newOwner: next_owner }.abi_encode().into(),
         ..Default::default()
     };
-    let signature = wallet.inner.sign_hash_sync(&tx.signature_hash())?;
+    let signature = wallet.inner.sign_transaction(&mut tx).await?;
     let client = HttpClientBuilder::default().build(node.rpc_url())?;
     let hash = EthApiOverrideClient::<Block>::send_raw_transaction(
         &client,
-        Bytes::from(tx.into_signed(signature).encoded_2718()).into(),
+        Bytes::from(SeismicTxEnvelope::from(tx.into_signed(signature)).encoded_2718()).into(),
     )
     .await?;
     node.advance_block().await?;

@@ -5,8 +5,9 @@ use alloy_primitives::{Address, U256};
 use alloy_rpc_types_eth::TransactionRequest;
 use eyre::Result;
 use jsonrpsee::http_client::HttpClientBuilder;
-use reth_e2e_test_utils::transaction::TransactionTestContext;
 use reth_seismic_rpc::ext::SeismicApiClient;
+use reth_seismic_test_utils::sign_tx;
+use seismic_revm::handler::TX_SIGNATURE_GAS;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn test_seismic_node_info() -> Result<()> {
@@ -38,13 +39,13 @@ async fn test_seismic_produce_blocks() -> Result<()> {
         nonce: Some(0),
         value: Some(U256::from(100)),
         to: Some(alloy_primitives::TxKind::Call(Address::random())),
-        gas: Some(21000),
+        gas: Some(21_000 + TX_SIGNATURE_GAS),
         max_fee_per_gas: Some(20e9 as u128),
         max_priority_fee_per_gas: Some(20e9 as u128),
         chain_id: Some(wallet.chain_id),
         ..Default::default()
     };
-    let signed = TransactionTestContext::sign_tx(wallet.inner.clone(), tx).await;
+    let signed = sign_tx(wallet.inner.clone(), tx.into()).await;
     let raw_tx: alloy_primitives::Bytes = signed.encoded_2718().into();
 
     let tx_hash = node.rpc.inject_tx(raw_tx).await?;

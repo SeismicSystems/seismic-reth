@@ -56,7 +56,11 @@ where
 cond_mod!(eip1559, eip2930, eip4844, eip7702, legacy, seismic, txtype);
 
 mod ethereum;
+mod seismic_signature;
 pub use ethereum::{CompactEnvelope, Envelope, FromTxCompact, ToTxCompact};
+#[cfg(feature = "std")]
+pub use seismic::decode_seismic_transaction;
+pub use seismic::{encode_seismic_transaction, SeismicCompact};
 
 #[cfg(all(feature = "test-utils", feature = "op"))]
 pub mod optimism;

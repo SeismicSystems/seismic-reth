@@ -20,7 +20,7 @@ fn main() {
             // Fetch the epoch-0 purpose keys BEFORE building node components and seed the
             // keyring with them. The rotation watcher fetches later epochs at runtime as
             // on-chain announcements appear (docs/design/purpose-key-rotation.md).
-            let purpose_keys = fetch_purpose_keys(&ext).await;
+            let purpose_keys = fetch_purpose_keys(&ext).await?;
             let keyring = Arc::new(PurposeKeyring::single_epoch(purpose_keys));
 
             // Store the keyring in global static storage as a fallback for code paths

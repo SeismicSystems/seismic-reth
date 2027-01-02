@@ -66,9 +66,9 @@ seismic-revm = { workspace = true }
 serde.workspace = true
 eyre.workspace = true
 futures-util.workspace = true
-hkdf.workspace = true
+hkdf = { workspace = true, optional = true }
 metrics.workspace = true
-sha2.workspace = true
+sha2 = { workspace = true, optional = true }
 tracing.workspace = true
 
 alloy-rpc-types = { workspace = true }
@@ -76,6 +76,9 @@ tokio = { workspace = true }
 jsonrpsee = { workspace = true }
 
 [dev-dependencies]
+hkdf.workspace = true
+sha2.workspace = true
+alloy-seismic-evm = { workspace = true, features = ["dev-keys"] }
 clap = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 tempfile.workspace = true
@@ -110,8 +113,6 @@ alloy-provider.workspace = true
 seismic-alloy-rpc-types.workspace = true
 reth-exex.workspace = true
 reqwest.workspace = true
-secp256k1.workspace = true
-k256.workspace = true
 rand.workspace = true
 alloy-signer.workspace = true
 alloy-eips.workspace = true
@@ -123,6 +124,7 @@ reth-primitives-traits.workspace = true
 alloy-rpc-types-engine.workspace = true
 
 [features]
+dev-keys = ["alloy-seismic-evm/dev-keys", "dep:hkdf", "dep:sha2"]
 default = ["reth-codec"]
 asm-keccak = [
     "alloy-primitives/asm-keccak",
@@ -136,3 +138,7 @@ js-tracer = [
 reth-codec = [
     "reth-seismic-primitives/reth-codec",
 ]
+
+[[test]]
+name = "rotation_reorg"
+required-features = ["dev-keys"]

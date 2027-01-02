@@ -8,6 +8,66 @@
     "coinbase": "0x0000000000000000000000000000000000000000",
     "stateRoot": "0x5eb6e371a698b8d68f665192350ffcecbbbf322916f4b51bd79bb6887da3f494",
     "alloc": {
+        "0xdac2eeA5223bdBAF674052f58B48504D8b4fdC03": {
+            "balance": "0xD3C21BCECCEDA1000000"
+        },
+        "0xd40b701eA97474dbB318e80152abC9f3497E9F5F": {
+            "balance": "0xD3C21BCECCEDA1000000"
+        },
+        "0xcC30753E36f70cf608A8B56Be6Dc6a5c8f4EE8ee": {
+            "balance": "0xD3C21BCECCEDA1000000"
+        },
+        "0x576015a5c8bb2a2521B5342E74A31F437f086A06": {
+            "balance": "0xD3C21BCECCEDA1000000"
+        },
+        "0xfBec1d8135032d6575A1c2bE45F7d7EA46B792C8": {
+            "balance": "0xD3C21BCECCEDA1000000"
+        },
+        "0x3D8cC19188479F6420ECD3f88F813257B14F202b": {
+            "balance": "0xD3C21BCECCEDA1000000"
+        },
+        "0x477Ab7fF4f9935aF0eFB95ed25DDB0Fdc8227D2D": {
+            "balance": "0xD3C21BCECCEDA1000000"
+        },
+        "0xD0033854769052c1E21ab15Ae8a58aB57A7C0f61": {
+            "balance": "0xD3C21BCECCEDA1000000"
+        },
+        "0xF7955CB5cd5EC4bc9d43D7c74B6e061C27f68775": {
+            "balance": "0xD3C21BCECCEDA1000000"
+        },
+        "0xC790a8180Fd5C53AbE6276d6988fda0A79d50bFd": {
+            "balance": "0xD3C21BCECCEDA1000000"
+        },
+        "0xDf4201951a54Eb5Fb28Be6C79714C3b34a1e3654": {
+            "balance": "0xD3C21BCECCEDA1000000"
+        },
+        "0x3ab89987aFbb3169C4448178602c689369534e56": {
+            "balance": "0xD3C21BCECCEDA1000000"
+        },
+        "0x999082C3a46f956f1FE7424b0743431fEA3783f5": {
+            "balance": "0xD3C21BCECCEDA1000000"
+        },
+        "0x11993D81E38b1dcC4D8153d75F129E387ff9C5F2": {
+            "balance": "0xD3C21BCECCEDA1000000"
+        },
+        "0x0c973f9cD82534EaE6596F1092463A55cF3b0260": {
+            "balance": "0xD3C21BCECCEDA1000000"
+        },
+        "0x96Dae3c13E64a3a4333a68eF9AccAe57536c9A09": {
+            "balance": "0xD3C21BCECCEDA1000000"
+        },
+        "0x801f6f3E947Bc6dfF84328AA994C1555EbE22E85": {
+            "balance": "0xD3C21BCECCEDA1000000"
+        },
+        "0x3EB25364b4E6416E45Bdf4597B75F7Cddf6372C4": {
+            "balance": "0xD3C21BCECCEDA1000000"
+        },
+        "0xf1272157900b1a0C91443a98e2bC09ACccdFbA32": {
+            "balance": "0xD3C21BCECCEDA1000000"
+        },
+        "0xD6a7b9e35c58e079445070128501aDF2e0E1DB13": {
+            "balance": "0xD3C21BCECCEDA1000000"
+        },
         "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266": {
             "balance": "0xD3C21BCECCEDA1000000"
         },
@@ -36,36 +96,6 @@
             "balance": "0xD3C21BCECCEDA1000000"
         },
         "0xa0Ee7A142d267C1f36714E4a8F75612F20a79720": {
-            "balance": "0xD3C21BCECCEDA1000000"
-        },
-        "0xBcd4042DE499D14e55001CcbB24a551F3b954096": {
-            "balance": "0xD3C21BCECCEDA1000000"
-        },
-        "0x71bE63f3384f5fb98995898A86B02Fb2426c5788": {
-            "balance": "0xD3C21BCECCEDA1000000"
-        },
-        "0xFABB0ac9d68B0B445fB7357272Ff202C5651694a": {
-            "balance": "0xD3C21BCECCEDA1000000"
-        },
-        "0x1CBd3b2770909D4e10f157cABC84C7264073C9Ec": {
-            "balance": "0xD3C21BCECCEDA1000000"
-        },
-        "0xdF3e18d64BC6A983f673Ab319CCaE4f1a57C7097": {
-            "balance": "0xD3C21BCECCEDA1000000"
-        },
-        "0xcd3B766CCDd6AE721141F452C550Ca635964ce71": {
-            "balance": "0xD3C21BCECCEDA1000000"
-        },
-        "0x2546BcD3c84621e976D8185a91A922aE77ECEc30": {
-            "balance": "0xD3C21BCECCEDA1000000"
-        },
-        "0xbDA5747bFD65F08deb54cb465eB87D40e51B197E": {
-            "balance": "0xD3C21BCECCEDA1000000"
-        },
-        "0xdD2FD4581271e230360230F9337D5c0430Bf44C0": {
-            "balance": "0xD3C21BCECCEDA1000000"
-        },
-        "0x8626f6940E2eb28930eFb4CeF49B2d1F2C9C1199": {
             "balance": "0xD3C21BCECCEDA1000000"
         }
     },

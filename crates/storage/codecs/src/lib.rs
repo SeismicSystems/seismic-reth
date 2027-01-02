@@ -47,6 +47,19 @@ pub mod test_utils;
 #[path = "private.rs"]
 pub mod __private;
 
+/// Static files only need encoding. A type with a fallible decoder should not
+/// have to manufacture a value for `Compact::from_compact` on a corrupt row.
+pub trait CompactEncode {
+    /// Append the compact representation to the output buffer.
+    fn encode_compact<B: bytes::BufMut + AsMut<[u8]>>(&self, buf: &mut B) -> usize;
+}
+
+impl<T: Compact> CompactEncode for T {
+    fn encode_compact<B: bytes::BufMut + AsMut<[u8]>>(&self, buf: &mut B) -> usize {
+        self.to_compact(buf)
+    }
+}
+
 /// Trait that implements the `Compact` codec.
 ///
 /// When deriving the trait for custom structs, be aware of certain limitations/recommendations:
