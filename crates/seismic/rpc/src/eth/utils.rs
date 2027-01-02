@@ -1,4 +1,8 @@
-//! Utils for testing the seismic rpc api
+//! Resolve and validate requests for Seismic RPC calls.
+
+mod typed_data;
+
+pub(crate) use typed_data::typed_data_tx_to_raw;
 
 use core::fmt;
 
@@ -14,7 +18,6 @@ use seismic_alloy_consensus::{
     Decodable712, GasPayment, SeismicTxEnvelope, TxSeismicElements, TypedDataRequest,
     SEISMIC_TX_TYPE_ID,
 };
-use seismic_alloy_network::{SeismicReth, TransactionBuilder};
 use seismic_alloy_rpc_types::{SeismicCallRequest, SeismicTransactionRequest};
 
 use crate::ext::ext_decryption_error;
@@ -127,12 +130,12 @@ pub fn resolve_seismic_call(request: SeismicCallRequest) -> Result<SeismicCall, 
             // EIP-712-signed payload as RLP bytes (with `message_version = 2`).
             // Once we have updated our clients and are sure no one is submitting via this path,
             // we can delete this arm and the `TypedData` variant entirely.
-            let signature_gas = typed_request.signature.intrinsic_gas();
-            let req = SeismicTransactionRequest::decode_712(&typed_request)
-                .map_err(|_e| EthApiError::FailedToDecodeSignedTransaction)?;
-            // Bound the calldata before the downstream ECDH/AES decrypt — same limit as the bytes
-            // path, so the guard can't be bypassed by submitting via TypedData instead of Bytes.
-            check_signed_read_input_size(req.inner.input.input().map_or(0, |b| b.len()))?;
+            let envelope =
+                typed_data::decode_bounded(&typed_request, check_signed_read_input_size)?;
+            let signature_gas = envelope.signature().intrinsic_gas();
+            let recovered = SignedTransaction::try_into_recovered(envelope)
+                .or(Err(EthApiError::InvalidTransactionSignature))?;
+            let req: SeismicTransactionRequest = recovered.into();
             ensure_signed_read_request(&req)?;
             Ok(SeismicCall::SignedRead { request: req, signature_gas })
         }
@@ -140,8 +143,7 @@ pub fn resolve_seismic_call(request: SeismicCallRequest) -> Result<SeismicCall, 
         SeismicCallRequest::Bytes(bytes) => {
             let tx = recover_raw_seismic_call_tx(&bytes)?;
             let signature_gas = tx.inner().signature().intrinsic_gas();
-            let mut req: SeismicTransactionRequest = tx.inner().clone().into();
-            TransactionBuilder::<SeismicReth>::set_from(&mut req, tx.signer());
+            let req: SeismicTransactionRequest = tx.into();
             ensure_signed_read_request(&req)?;
             Ok(SeismicCall::SignedRead { request: req, signature_gas })
         }
@@ -167,14 +169,10 @@ fn ensure_signed_read_request(request: &SeismicTransactionRequest) -> Result<(),
     Ok(())
 }
 
-/// Reject a signed read whose payload exceeds the configured size cap, before any of the unmetered
-/// decrypt crypto (decode, keccak sighash, signature verification, decapsulation, AES-GCM) runs.
-///
-/// A signed read is a transaction that skips the mempool, so we hold it to the same per-tx size
-/// limit real transactions obey (`--seismic.rpc.max-signed-read-input-bytes`, default
-/// `DEFAULT_MAX_TX_INPUT_BYTES`). Both submission paths gate on this so the bound can't be bypassed
-/// by choosing one format over the other: `len` is the raw tx size on the bytes path, the calldata
-/// size on the typed-data path.
+/// Enforce the configured signed-read byte limit before signature verification and decryption.
+/// The raw path counts the received bytes. The typed path first bounds hex calldata and then
+/// checks the reconstructed envelope, including the KEM ciphertext and signature (ECDSA or
+/// ML-DSA-65).
 fn check_signed_read_input_size(len: usize) -> Result<(), EthApiError> {
     let max = reth_node_core::args::seismic_rpc_args().max_signed_read_input_bytes;
     if len > max {
@@ -327,6 +325,8 @@ fn seismic_recent_block_hash_error(hash: B256) -> EthApiError {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing, clippy::unreachable)]
 mod test {
+    mod typed_data;
+
     use crate::utils::{
         recover_typed_data_request, resolve_seismic_call, seismic_override_call_request,
         SeismicCall,
@@ -669,7 +669,7 @@ mod test {
     #[test]
     fn input_size_gate_rejects_over_and_passes_at_limit() {
         // The shared gate used by both submission paths (bytes via `recover_raw_seismic_call_tx`,
-        // typed-data via the `convert_*` arm): at the cap is allowed, one byte over is rejected.
+        // typed-data via `decode_bounded`): at the cap is allowed, one byte over is rejected.
         let cap = reth_node_core::args::seismic_rpc_args().max_signed_read_input_bytes;
         assert!(super::check_signed_read_input_size(cap).is_ok());
         let err = super::check_signed_read_input_size(cap + 1).unwrap_err().to_string();
