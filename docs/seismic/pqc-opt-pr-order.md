@@ -1,6 +1,51 @@
 # Post-quantum optional PR review and merge order
 
-Review the 24 open PRs below from top to bottom. Each PR in a repository targets the preceding stack branch unless its base is `pqc`. The two CI PRs target `pqc` independently. The inspector feature fix (revm #260) and the Rust 1.95 update (reth #528) already landed.
+## Reth review snapshot · 23 December 2026
+
+Start with [the audited seismic branch and the pqc base](https://github.com/SeismicSystems/seismic-reth/compare/3f5789b31e6e867c6f19af9de9f4705f747b303d...19268acac73e71a277b97256f4b129d7a66302d3). Those two prerequisite commits update the toolchain, build configuration, CI and documentation. The runtime changes start at #534. Review #544 independently.
+
+The diff links pin both ends of each review. Open the commit links at the top of each PR to read runtime changes separately from the tests. Counts show additions and removals. The last column includes fixtures, genesis files, manifests, lockfiles, workflows and documentation.
+
+| PR | Pinned diff | Production | Tests | Other |
+|---|---|---:|---:|---:|
+| [#534](https://github.com/SeismicSystems/seismic-reth/pull/534) | [Shared interfaces](https://github.com/SeismicSystems/seismic-reth/compare/19268acac73e71a277b97256f4b129d7a66302d3...bbc35308af1a92f6b9272ae3862e181c1f0c1559) | +63/−24 | +0/−0 | +9/−2 |
+| [#535](https://github.com/SeismicSystems/seismic-reth/pull/535) | [Dual signatures](https://github.com/SeismicSystems/seismic-reth/compare/bbc35308af1a92f6b9272ae3862e181c1f0c1559...49c6d30e7fe995ca741ce55d282f0e0e9ab0948f) | +1,005/−387 | +2,628/−638 | +321/−108 |
+| [#536](https://github.com/SeismicSystems/seismic-reth/pull/536) | [RPC ingress](https://github.com/SeismicSystems/seismic-reth/compare/49c6d30e7fe995ca741ce55d282f0e0e9ab0948f...ec653280eb3f9a9ad82cae2e50c30b86ed94a158) | +124/−72 | +101/−1 | +0/−0 |
+| [#537](https://github.com/SeismicSystems/seismic-reth/pull/537) | [Ops authentication](https://github.com/SeismicSystems/seismic-reth/compare/ec653280eb3f9a9ad82cae2e50c30b86ed94a158...d2a7080ed802fc94358e7b663fa6afbb26ef007a) | +55/−47 | +257/−28 | +8/−10 |
+| [#538](https://github.com/SeismicSystems/seismic-reth/pull/538) | [Protocol notes](https://github.com/SeismicSystems/seismic-reth/compare/d2a7080ed802fc94358e7b663fa6afbb26ef007a...577f707a31837e2adb76052542dc6a502054704b) | +0/−0 | +0/−0 | +268/−50 |
+| [#547](https://github.com/SeismicSystems/seismic-reth/pull/547) | [Release channels](https://github.com/SeismicSystems/seismic-reth/compare/577f707a31837e2adb76052542dc6a502054704b...23cf5d9bcb8a24acfb7ac2fd81938af4afa5c1ef) | +0/−0 | +26/−0 | +65/−8 |
+| [#544](https://github.com/SeismicSystems/seismic-reth/pull/544) | [CI on pqc](https://github.com/SeismicSystems/seismic-reth/compare/19268acac73e71a277b97256f4b129d7a66302d3...77bad8d8ba4243ab83895fe5865e860cd1901501) | +0/−0 | +0/−0 | +11/−4 |
+
+### Reading the implementation
+
+The links below follow the code in this checkout. For #535, follow a transaction along these paths.
+
+| Question | Production path | Tests |
+|---|---|---|
+| Where do the wire bytes become a recovered transaction? | [Raw RPC decoding](../../crates/rpc/rpc-eth-types/src/utils.rs) → [signed transaction and recovery](../../crates/seismic/primitives/src/transaction/signed.rs) → [engine payloads](../../crates/seismic/node/src/engine.rs) | [Wire vectors and conversions](../../crates/seismic/primitives/src/transaction/signed/pq_tests.rs) |
+| How does storage distinguish schemes? | [MDBX decoder](../../crates/storage/db-api/src/models/mod.rs) → `try_from_compact` on the signed transaction → [signature tags and widths](../../crates/storage/codecs/src/alloy/transaction/seismic_signature.rs) | [Signature codec](../../crates/storage/codecs/src/alloy/transaction/seismic_signature/tests.rs) and [database round trips](../../crates/seismic/fuzz/tests/db_corruption.rs) |
+| Which bytes and signature does the node charge for? | [Pool transaction](../../crates/seismic/txpool/src/transaction.rs) → [intrinsic gas and floor](../../crates/transaction-pool/src/validate/eth.rs). Compare [simulation](../../crates/rpc/rpc-eth-types/src/simulate.rs) with [block execution](https://github.com/SeismicSystems/seismic-evm/tree/a226cdcc83ee8f809572e0e85a0ff334e10ccb65/crates/seismic-evm/src). | [Signed requests](../../crates/seismic/node/tests/e2e/signed_request_gas.rs) |
+| Where are signed reads authenticated and decrypted? | [Key source](../../crates/seismic/node/src/keys_source.rs) → [call resolution](../../crates/seismic/rpc/src/eth/utils.rs) → [RPC methods](../../crates/seismic/rpc/src/eth/ext.rs). See [typed read and write limits](../../crates/seismic/rpc/src/eth/utils/typed_data.rs) in #536. | [Simulation gas](../../crates/seismic/rpc/src/eth/wire_gas_tests.rs) |
+| What does a lookup return? | [Opt-in lookups](../../crates/seismic/rpc/src/eth/ext/pq_signatures.rs) → [RPC conversion](../../crates/seismic/rpc/src/eth/transaction.rs) | [RPC responses](../../crates/seismic/node/tests/e2e/pq_rpc.rs) |
+| Which accounts does the dev node fund? | [Dev allocation](../../crates/seismic/chainspec/res/genesis/dev.json) → [chain spec and genesis hash](../../crates/seismic/chainspec/src/lib.rs) | [Genesis ownership](../../crates/seismic/node/tests/genesis_owner.rs) |
+
+For #537, follow the [ops middleware](../../crates/rpc/rpc-builder/src/body_auth.rs) into the [header and nonce checks](../../crates/rpc/rpc-layer/src/signature_auth_layer.rs) and [HTTP tests](../../crates/rpc/rpc-builder/tests/it/ops.rs). For #547, compare the [release workflow](../../.github/workflows/seismic-release.yml) with the [channel tests](../../.github/scripts/test_release_channel.py).
+
+### Follow-up reviews
+
+| Follow-up | Base | What to review |
+|---|---|---|
+| [#558](https://github.com/SeismicSystems/seismic-reth/pull/558) | `pqc` | Windows Xargo bootstrap toolchain |
+| [#559](https://github.com/SeismicSystems/seismic-reth/pull/559) | #547 | Release channel names, existing tags and CI regression tests |
+| [#560](https://github.com/SeismicSystems/seismic-reth/pull/560) | #547 | Share sender recovery and intent checks across signed-read formats |
+| [#562](https://github.com/SeismicSystems/seismic-reth/pull/562) | #547 | Compact flags and PQ signature parity |
+| [#563](https://github.com/SeismicSystems/seismic-reth/pull/563) | #560 | Byte-array calldata accounting and simulated PQ transaction fields |
+
+Before deploying #537, check the [ops proxy header limit](pqc-audit.md#known-limitations-and-open-decisions).
+
+## Original cross-repository merge plan
+
+The checklist below records the original 24 layers and their dependencies. See the [sibling repository review](https://github.com/SeismicSystems/seismic/pull/461) for later additions. Each PR in a repository targets the preceding stack branch unless its base is `pqc`. The two CI PRs target `pqc` independently. The inspector feature fix (revm #260) and the Rust 1.95 update (reth #528) already landed.
 
 **Ready** describes the individual diff once its dependencies land. **Hold pending SEI-1234** marks changes that commit the chain or clients to an ML-DSA-specific interface. Later PRs inherit the merge dependencies shown below. [Scheme decision](https://linear.app/seismic-systems/issue/SEI-1234)
 
