@@ -394,6 +394,9 @@ fn envelope(tx: SeismicTransactionSigned) -> Result<SeismicTxEnvelope, SeismicEt
     if *tx.signature() != SeismicSignature::dummy_ml_dsa65() {
         return SeismicTxEnvelope::try_from(tx).map_err(|_| invalid_signature())
     }
+    if !seismic_alloy_consensus::supports_pq_signature(tx.transaction()) {
+        return Err(invalid_signature())
+    }
     let (tx, signature, hash) = tx.into_parts();
     match tx {
         SeismicTypedTransaction::Eip2930(tx) => {

@@ -19,15 +19,14 @@ pub(super) fn decode_bounded(
     Ok(envelope)
 }
 
-/// Decoded byte length of a typed-data request's hex `input`, the one field a client can grow
-/// without bound. Zero when the field is missing or not a string, which decoding rejects.
+/// Alloy accepts hex strings and JSON byte arrays for `Bytes`.
 fn typed_data_input_len(typed_data: &TypedDataRequest) -> usize {
-    typed_data
-        .data
-        .message
-        .get("input")
-        .and_then(|v| v.as_str())
-        .map_or(0, |input| input.strip_prefix("0x").unwrap_or(input).len().div_ceil(2))
+    let Some(input) = typed_data.data.message.get("input") else { return 0 };
+    if let Some(hex) = input.as_str() {
+        hex.strip_prefix("0x").unwrap_or(hex).len().div_ceil(2)
+    } else {
+        input.as_array().map_or(0, Vec::len)
+    }
 }
 
 /// Re-encode a typed write for the same pool path as a raw submission.
